@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package bridge
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/chainsafe/canton-middleware/pkg/cantonsdk/identity"
+	lapiv2 "github.com/chainsafe/canton-middleware/pkg/cantonsdk/lapi/v2"
+	"github.com/chainsafe/canton-middleware/pkg/cantonsdk/ledger"
+)
+
+// fakeLedger serves active contracts by template entity name. Methods not
+// overridden panic through the nil embedded interface.
+type fakeLedger struct {
+	ledger.Ledger
+	end       int64
+	contracts map[string][]*lapiv2.CreatedEvent
+}
+
+func (f *fakeLedger) GetLedgerEnd(context.Context) (int64, error) { return f.end, nil }
+
+func (f *fakeLedger) GetActiveContractsByTemplate(
+	_ context.Context, _ int64, _ []string, tid *lapiv2.Identifier,
+) ([]*lapiv2.CreatedEvent, error) {
+	return f.contracts[tid.EntityName], nil
+}
+
+type fakeIdentity struct {
+	identity.Identity
+	mappings map[string]*identity.FingerprintMapping
+}
+
+func (*fakeIdentity) PackageID() string { return "common-pkg" }
+
+func (f *fakeIdentity) GetFingerprintMapping(_ context.Context, fingerprint string) (*identity.FingerprintMapping, error) {
+	return f.mappings[fingerprint], nil
+}
+
+func depositContract(cid, evmTxHash string) *lapiv2.CreatedEvent {
+	text := func(s string) *lapiv2.Value { return &lapiv2.Value{Sum: &lapiv2.Value_Text{Text: s}} }
+	return &lapiv2.CreatedEvent{
+		ContractId: cid,
+		CreatedAt:  timestamppb.New(time.Unix(1_790_000_000, 0)),
+		CreateArguments: &lapiv2.Record{Fields: []*lapiv2.RecordField{
+			{Label: "evmTxHash", Value: text(evmTxHash)},
+			{Label: "fingerprint", Value: text("fp-1")},
+		}},
+	}
+}
+
+func newTestClient(l *fakeLedger) *Client {
+	return &Client{
+		cfg:    &Config{OperatorParty: "operator::1220"},
+		ledger: l,
+		identity: &fakeIdentity{mappings: map[string]*identity.FingerprintMapping{
+			"fp-1": {ContractID: "mapping-cid", Fingerprint: "fp-1"},
+		}},
+	}
+}
+
+func TestIsDepositProcessed_OnlyReceiptCounts(t *testing.T) {
+	ctx := context.Background()
+	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
+		"PendingDeposit": {depositContract("pending-cid", "0xaaa")},
+		"DepositReceipt": {depositContract("receipt-cid", "0xbbb")},
+	}})
+
+	minted, err := c.IsDepositProcessed(ctx, "0xaaa")
+	if err != nil || minted {
+		t.Fatalf("a PendingDeposit alone must not count as processed: minted=%v err=%v", minted, err)
+	}
+	minted, err = c.IsDepositProcessed(ctx, "0xbbb")
+	if err != nil || !minted {
+		t.Fatalf("a DepositReceipt must count as processed: minted=%v err=%v", minted, err)
+	}
+}
+
+func TestGetPendingDeposit(t *testing.T) {
+	ctx := context.Background()
+	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
+		"PendingDeposit": {
+			depositContract("other-cid", "0xother"),
+			depositContract("pending-cid", "0xaaa"),
+		},
+	}})
+
+	got, err := c.GetPendingDeposit(ctx, "0xaaa")
+	if err != nil {
+		t.Fatalf("GetPendingDeposit() failed: %v", err)
+	}
+	if got == nil || got.ContractID != "pending-cid" || got.MappingCID != "mapping-cid" || got.Fingerprint != "fp-1" {
+		t.Fatalf("unexpected pending deposit: %+v", got)
+	}
+
+	got, err = c.GetPendingDeposit(ctx, "0xmissing")
+	if err != nil || got != nil {
+		t.Fatalf("expected nil for unknown tx hash, got %+v (err %v)", got, err)
+	}
+}
+
+func TestFindDepositContract_EmptyLedger(t *testing.T) {
+	c := newTestClient(&fakeLedger{end: 0})
+	got, err := c.GetPendingDeposit(context.Background(), "0xaaa")
+	if err != nil || got != nil {
+		t.Fatalf("expected nil on an empty ledger, got %+v (err %v)", got, err)
+	}
+}
+
+func TestFindDepositContract_RequiresTxHash(t *testing.T) {
+	c := newTestClient(&fakeLedger{end: 10})
+	if _, err := c.IsDepositProcessed(context.Background(), ""); err == nil {
+		t.Fatal("expected an error for an empty tx hash")
+	}
+}

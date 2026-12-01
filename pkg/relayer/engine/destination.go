@@ -47,21 +47,33 @@ func (d *CantonDestination) SubmitTransfer(ctx context.Context, event *relayer.E
 	}
 	amountStr := bigIntToDecimal(amount, decimalPlaces)
 
-	alreadyProcessed, err := d.client.IsDepositProcessed(ctx, event.SourceTxHash)
+	// Fail closed: proceeding without knowing whether the deposit was minted risks a second mint.
+	minted, err := d.client.IsDepositProcessed(ctx, event.SourceTxHash)
 	if err != nil {
-		d.logger.Warn("Failed to check if deposit is already processed, continuing",
-			zap.String("source_tx_hash", event.SourceTxHash), zap.Error(err))
-	} else if alreadyProcessed {
+		return "", false, fmt.Errorf("check deposit receipt: %w", err)
+	}
+	if minted {
 		return "", true, nil
 	}
 
-	pendingDeposit, err := d.client.CreatePendingDeposit(ctx, canton.CreatePendingDepositRequest{
-		Fingerprint: event.Recipient,
-		Amount:      amountStr,
-		EvmTxHash:   event.SourceTxHash,
-	})
+	// A PendingDeposit left by an earlier attempt whose mint failed is finished, not recreated.
+	pendingDeposit, err := d.client.GetPendingDeposit(ctx, event.SourceTxHash)
 	if err != nil {
-		return "", false, fmt.Errorf("create pending deposit: %w", err)
+		return "", false, fmt.Errorf("check pending deposit: %w", err)
+	}
+	if pendingDeposit == nil {
+		pendingDeposit, err = d.client.CreatePendingDeposit(ctx, canton.CreatePendingDepositRequest{
+			Fingerprint: event.Recipient,
+			Amount:      amountStr,
+			EvmTxHash:   event.SourceTxHash,
+		})
+		if err != nil {
+			return "", false, fmt.Errorf("create pending deposit: %w", err)
+		}
+	} else {
+		d.logger.Info("Resuming deposit from existing PendingDeposit",
+			zap.String("source_tx_hash", event.SourceTxHash),
+			zap.String("pending_deposit_cid", pendingDeposit.ContractID))
 	}
 
 	deposit, err := d.client.ProcessDepositAndMint(ctx, canton.ProcessDepositRequest{

@@ -37,9 +37,13 @@ const (
 
 // Bridge defines bridge operations.
 type Bridge interface {
-	// IsDepositProcessed returns true if a deposit with the given EVM tx hash already exists as an active
-	// PendingDeposit or DepositReceipt contract.
+	// IsDepositProcessed returns true if the deposit with the given EVM tx hash has been minted,
+	// i.e. an active DepositReceipt exists for it.
 	IsDepositProcessed(ctx context.Context, evmTxHash string) (bool, error)
+
+	// GetPendingDeposit returns the active PendingDeposit for the given EVM tx hash, or nil if
+	// there is none. A PendingDeposit without a DepositReceipt is a deposit whose mint has not run.
+	GetPendingDeposit(ctx context.Context, evmTxHash string) (*PendingDeposit, error)
 
 	// GetWayfinderBridgeConfigCID returns the active WayfinderBridgeConfig contract id.
 	GetWayfinderBridgeConfigCID(ctx context.Context) (string, error)
@@ -123,60 +127,63 @@ func (c *Client) GetWayfinderBridgeConfigCID(ctx context.Context) (string, error
 }
 
 func (c *Client) IsDepositProcessed(ctx context.Context, evmTxHash string) (bool, error) {
+	receipt, err := c.findDepositContract(ctx, "DepositReceipt", evmTxHash)
+	if err != nil {
+		return false, err
+	}
+	return receipt != nil, nil
+}
+
+func (c *Client) GetPendingDeposit(ctx context.Context, evmTxHash string) (*PendingDeposit, error) {
+	pending, err := c.findDepositContract(ctx, "PendingDeposit", evmTxHash)
+	if err != nil || pending == nil {
+		return nil, err
+	}
+
+	fields := values.RecordToMap(pending.CreateArguments)
+	m, err := c.identity.GetFingerprintMapping(ctx, values.Text(fields["fingerprint"]))
+	if err != nil {
+		return nil, err
+	}
+	return &PendingDeposit{
+		ContractID:  pending.ContractId,
+		MappingCID:  m.ContractID,
+		Fingerprint: m.Fingerprint,
+		CreatedAt:   pending.CreatedAt.AsTime(),
+	}, nil
+}
+
+// findDepositContract returns the active Common.FingerprintAuth contract of the given
+// template (PendingDeposit or DepositReceipt) for evmTxHash, or nil if there is none.
+func (c *Client) findDepositContract(ctx context.Context, entityName, evmTxHash string) (*lapiv2.CreatedEvent, error) {
 	if evmTxHash == "" {
-		return false, fmt.Errorf("evm tx hash is required")
+		return nil, fmt.Errorf("evm tx hash is required")
 	}
 
 	end, err := c.ledger.GetLedgerEnd(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if end == 0 {
-		return false, nil
+		return nil, nil
 	}
 
 	// Common.FingerprintAuth templates live in the identity package, not the bridge package.
-	// Use the identity client's package ID so the ACS query targets the correct package.
-	identityPkgID := c.identity.PackageID()
-	pendingTID := &lapiv2.Identifier{
-		PackageId:  identityPkgID,
+	tid := &lapiv2.Identifier{
+		PackageId:  c.identity.PackageID(),
 		ModuleName: "Common.FingerprintAuth",
-		EntityName: "PendingDeposit",
+		EntityName: entityName,
 	}
-	receiptTID := &lapiv2.Identifier{
-		PackageId:  identityPkgID,
-		ModuleName: "Common.FingerprintAuth",
-		EntityName: "DepositReceipt",
-	}
-
-	check := func(tid *lapiv2.Identifier) (bool, error) {
-		var events []*lapiv2.CreatedEvent
-		events, err = c.ledger.GetActiveContractsByTemplate(ctx, end, []string{c.cfg.OperatorParty}, tid)
-		if err != nil {
-			return false, err
-		}
-		for _, ce := range events {
-			fields := values.RecordToMap(ce.CreateArguments)
-			if values.Text(fields["evmTxHash"]) == evmTxHash {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-
-	ok, err := check(pendingTID)
+	events, err := c.ledger.GetActiveContractsByTemplate(ctx, end, []string{c.cfg.OperatorParty}, tid)
 	if err != nil {
-		return false, fmt.Errorf("query PendingDeposit: %w", err)
+		return nil, fmt.Errorf("query %s: %w", entityName, err)
 	}
-	if ok {
-		return true, nil
+	for _, ce := range events {
+		if values.Text(values.RecordToMap(ce.CreateArguments)["evmTxHash"]) == evmTxHash {
+			return ce, nil
+		}
 	}
-
-	ok, err = check(receiptTID)
-	if err != nil {
-		return false, fmt.Errorf("query DepositReceipt: %w", err)
-	}
-	return ok, nil
+	return nil, nil
 }
 
 func (c *Client) CreatePendingDeposit(ctx context.Context, req CreatePendingDepositRequest) (*PendingDeposit, error) {

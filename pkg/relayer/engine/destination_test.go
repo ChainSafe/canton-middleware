@@ -51,6 +51,7 @@ func TestCantonDestination_SubmitTransfer_Success(t *testing.T) {
 	}
 
 	bridgeClient.EXPECT().IsDepositProcessed(ctx, event.SourceTxHash).Return(false, nil)
+	bridgeClient.EXPECT().GetPendingDeposit(ctx, event.SourceTxHash).Return(nil, nil)
 	bridgeClient.EXPECT().
 		CreatePendingDeposit(ctx, bridgesdk.CreatePendingDepositRequest{
 			Fingerprint: event.Recipient,
@@ -80,6 +81,7 @@ func TestCantonDestination_SubmitTransfer_CreatePendingDepositError(t *testing.T
 	bridgeClient := relayermocks.NewCantonBridge(t)
 
 	bridgeClient.EXPECT().IsDepositProcessed(ctx, "0xsource").Return(false, nil)
+	bridgeClient.EXPECT().GetPendingDeposit(ctx, "0xsource").Return(nil, nil)
 	bridgeClient.EXPECT().
 		CreatePendingDeposit(ctx, bridgesdk.CreatePendingDepositRequest{Fingerprint: "fp", Amount: "0", EvmTxHash: "0xsource"}).
 		Return(nil, errors.New("boom"))
@@ -88,6 +90,64 @@ func TestCantonDestination_SubmitTransfer_CreatePendingDepositError(t *testing.T
 	_, _, err := destination.SubmitTransfer(ctx, &relayer.Event{SourceTxHash: "0xsource", Recipient: "fp", Amount: "0"})
 	if err == nil || !strings.Contains(err.Error(), "create pending deposit") {
 		t.Fatalf("expected wrapped create pending deposit error, got %v", err)
+	}
+}
+
+func TestCantonDestination_SubmitTransfer_ResumesPendingDeposit(t *testing.T) {
+	ctx := context.Background()
+	bridgeClient := relayermocks.NewCantonBridge(t)
+
+	// An earlier attempt created the PendingDeposit but its mint failed: the retry
+	// must mint from that PendingDeposit instead of reporting the deposit as done.
+	bridgeClient.EXPECT().IsDepositProcessed(ctx, "0xsource").Return(false, nil)
+	bridgeClient.EXPECT().GetPendingDeposit(ctx, "0xsource").
+		Return(&bridgesdk.PendingDeposit{ContractID: "deposit-cid", MappingCID: "mapping-cid"}, nil)
+	bridgeClient.EXPECT().
+		ProcessDepositAndMint(ctx, bridgesdk.ProcessDepositRequest{DepositCID: "deposit-cid", MappingCID: "mapping-cid"}).
+		Return(&bridgesdk.ProcessedDeposit{ContractID: "mint-cid"}, nil)
+
+	destination := engine.NewCantonDestination(bridgeClient, relayer.ChainCanton, zap.NewNop())
+	txHash, skipped, err := destination.SubmitTransfer(ctx, &relayer.Event{
+		SourceTxHash: "0xsource",
+		Recipient:    "fingerprint-1",
+		Amount:       "1000000000000000000",
+	})
+	if err != nil {
+		t.Fatalf("SubmitTransfer() failed: %v", err)
+	}
+	if skipped {
+		t.Fatalf("expected skipped=false when resuming a pending deposit")
+	}
+	if txHash != "mint-cid" {
+		t.Fatalf("unexpected tx hash: got %s want mint-cid", txHash)
+	}
+}
+
+func TestCantonDestination_SubmitTransfer_ReceiptCheckErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	bridgeClient := relayermocks.NewCantonBridge(t)
+	bridgeClient.EXPECT().IsDepositProcessed(ctx, "0xsource").Return(false, errors.New("ledger unavailable"))
+
+	destination := engine.NewCantonDestination(bridgeClient, relayer.ChainCanton, zap.NewNop())
+	_, skipped, err := destination.SubmitTransfer(ctx, &relayer.Event{SourceTxHash: "0xsource", Recipient: "fp", Amount: "1"})
+	if err == nil || !strings.Contains(err.Error(), "check deposit receipt") {
+		t.Fatalf("expected wrapped receipt check error, got %v", err)
+	}
+	if skipped {
+		t.Fatalf("expected skipped=false on error")
+	}
+}
+
+func TestCantonDestination_SubmitTransfer_PendingCheckErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	bridgeClient := relayermocks.NewCantonBridge(t)
+	bridgeClient.EXPECT().IsDepositProcessed(ctx, "0xsource").Return(false, nil)
+	bridgeClient.EXPECT().GetPendingDeposit(ctx, "0xsource").Return(nil, errors.New("ledger unavailable"))
+
+	destination := engine.NewCantonDestination(bridgeClient, relayer.ChainCanton, zap.NewNop())
+	_, _, err := destination.SubmitTransfer(ctx, &relayer.Event{SourceTxHash: "0xsource", Recipient: "fp", Amount: "1"})
+	if err == nil || !strings.Contains(err.Error(), "check pending deposit") {
+		t.Fatalf("expected wrapped pending deposit check error, got %v", err)
 	}
 }
 
