@@ -5,6 +5,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -556,7 +557,12 @@ func TestPGStore_Logs(t *testing.T) {
 		t.Fatalf("unexpected topics length for first tx log: got %d want 2", len(logsByTx[0].Topics))
 	}
 
-	logsByAddress, err := store.GetEvmLogs(ctx, addressA, nil, blockNum, blockNum)
+	inBlock := func(f ethrpc.LogFilter) *ethrpc.LogFilter {
+		f.FromBlock, f.ToBlock = blockNum, blockNum
+		return &f
+	}
+
+	logsByAddress, err := store.GetEvmLogs(ctx, inBlock(ethrpc.LogFilter{Addresses: [][]byte{addressA}}))
 	if err != nil {
 		t.Fatalf("GetEvmLogs(address filter) failed: %v", err)
 	}
@@ -567,28 +573,90 @@ func TestPGStore_Logs(t *testing.T) {
 		t.Fatalf("unexpected first ordered log for address filter: %+v", logsByAddress[0])
 	}
 
-	logsByTopic, err := store.GetEvmLogs(ctx, nil, topicA, blockNum, blockNum)
-	if err != nil {
-		t.Fatalf("GetEvmLogs(topic filter) failed: %v", err)
-	}
-	if len(logsByTopic) != 3 {
-		t.Fatalf("unexpected topic-filtered log count: got %d want 3", len(logsByTopic))
-	}
-
-	logsByAddressAndTopic, err := store.GetEvmLogs(ctx, addressA, topicA, blockNum, blockNum)
-	if err != nil {
-		t.Fatalf("GetEvmLogs(address+topic filter) failed: %v", err)
-	}
-	if len(logsByAddressAndTopic) != 2 {
-		t.Fatalf("unexpected address+topic log count: got %d want 2", len(logsByAddressAndTopic))
-	}
-
-	logsByRange, err := store.GetEvmLogs(ctx, nil, nil, blockNum, blockNum)
+	logsByRange, err := store.GetEvmLogs(ctx, inBlock(ethrpc.LogFilter{}))
 	if err != nil {
 		t.Fatalf("GetEvmLogs(block range filter) failed: %v", err)
 	}
 	if len(logsByRange) != 4 {
 		t.Fatalf("unexpected block-range log count: got %d want 4", len(logsByRange))
+	}
+
+	// log0 [A C] addrA, log1 [A B] addrA, log2 [A] addrB, log3 [C] addrA.
+	cases := []struct {
+		name   string
+		filter ethrpc.LogFilter
+		want   []*ethrpc.EvmLog
+	}{
+		{"topic0", ethrpc.LogFilter{Topics: [4][][]byte{{topicA}}}, []*ethrpc.EvmLog{log2, log0, log1}},
+		{"address and topic0", ethrpc.LogFilter{Addresses: [][]byte{addressA}, Topics: [4][][]byte{{topicA}}}, []*ethrpc.EvmLog{log0, log1}},
+		{"addresses match as OR", ethrpc.LogFilter{Addresses: [][]byte{addressA, addressB}}, []*ethrpc.EvmLog{log2, log3, log0, log1}},
+		{"topic1 only", ethrpc.LogFilter{Topics: [4][][]byte{nil, {topicC}}}, []*ethrpc.EvmLog{log0}},
+		{"positions match as AND", ethrpc.LogFilter{Topics: [4][][]byte{{topicA}, {topicB}}}, []*ethrpc.EvmLog{log1}},
+		{"a position matches as OR", ethrpc.LogFilter{Topics: [4][][]byte{nil, {topicB, topicC}}}, []*ethrpc.EvmLog{log0, log1}},
+		{"position matters", ethrpc.LogFilter{Topics: [4][][]byte{{topicC}}}, []*ethrpc.EvmLog{log3}},
+		{"no log has topic2", ethrpc.LogFilter{Topics: [4][][]byte{nil, nil, {topicA}}}, nil},
+		{"unmatched address", ethrpc.LogFilter{Addresses: [][]byte{{0xcc}}}, nil},
+	}
+	for _, tc := range cases {
+		got, qErr := store.GetEvmLogs(ctx, inBlock(tc.filter))
+		if qErr != nil {
+			t.Fatalf("%s: GetEvmLogs failed: %v", tc.name, qErr)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %d logs want %d", tc.name, len(got), len(tc.want))
+		}
+		for i := range tc.want {
+			if !bytes.Equal(got[i].TxHash, tc.want[i].TxHash) || got[i].LogIndex != tc.want[i].LogIndex {
+				t.Fatalf("%s: log %d is tx %x index %d, want tx %x index %d",
+					tc.name, i, got[i].TxHash, got[i].LogIndex, tc.want[i].TxHash, tc.want[i].LogIndex)
+			}
+		}
+	}
+
+	// blockHash selects one block and ignores the range fields.
+	byHash, err := store.GetEvmLogs(ctx, &ethrpc.LogFilter{BlockHash: blockHash})
+	if err != nil {
+		t.Fatalf("GetEvmLogs(blockHash) failed: %v", err)
+	}
+	if len(byHash) != 4 {
+		t.Fatalf("unexpected blockHash log count: got %d want 4", len(byHash))
+	}
+	byUnknownHash, err := store.GetEvmLogs(ctx, &ethrpc.LogFilter{BlockHash: []byte{0x01}})
+	if err != nil {
+		t.Fatalf("GetEvmLogs(unknown blockHash) failed: %v", err)
+	}
+	if len(byUnknownHash) != 0 {
+		t.Fatalf("unknown blockHash should match nothing: got %d logs", len(byUnknownHash))
+	}
+}
+
+func TestPGStore_LogsResultCap(t *testing.T) {
+	ctx := context.Background()
+	store, db := setupEVMStore(t)
+
+	insert := func(blockNumber, n int) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO evm_logs (tx_hash, log_index, address, block_number, block_hash)
+			SELECT int8send(?::bigint * 1000000 + i), 0, decode('aa', 'hex'), ?, decode('bb', 'hex')
+			FROM generate_series(1, ?) AS i`, blockNumber, blockNumber, n)
+		if err != nil {
+			t.Fatalf("seed %d logs: %v", n, err)
+		}
+	}
+	insert(1, ethrpc.MaxLogResults)
+	insert(2, 1)
+
+	atCap, err := store.GetEvmLogs(ctx, &ethrpc.LogFilter{FromBlock: 1, ToBlock: 1})
+	if err != nil {
+		t.Fatalf("GetEvmLogs at the cap failed: %v", err)
+	}
+	if len(atCap) != ethrpc.MaxLogResults {
+		t.Fatalf("got %d logs want %d", len(atCap), ethrpc.MaxLogResults)
+	}
+
+	if _, err = store.GetEvmLogs(ctx, &ethrpc.LogFilter{FromBlock: 1, ToBlock: 2}); !errors.Is(err, ethrpc.ErrTooManyLogs) {
+		t.Fatalf("over the cap: got %v want ErrTooManyLogs", err)
 	}
 }
 
