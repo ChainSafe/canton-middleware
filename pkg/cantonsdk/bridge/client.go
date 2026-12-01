@@ -64,6 +64,9 @@ type Bridge interface {
 	// CompleteWithdrawal marks a WithdrawalEvent as completed after the EVM release is finalized.
 	CompleteWithdrawal(ctx context.Context, req CompleteWithdrawalRequest) error
 
+	// ListPendingWithdrawals returns the active WithdrawalEvent contracts still in Pending status.
+	ListPendingWithdrawals(ctx context.Context) ([]*WithdrawalEvent, error)
+
 	// StreamWithdrawalEvents streams WithdrawalEvent contracts with automatic reconnection.
 	StreamWithdrawalEvents(ctx context.Context, offset string) <-chan *WithdrawalEvent
 
@@ -491,6 +494,34 @@ func (c *Client) CompleteWithdrawal(ctx context.Context, req CompleteWithdrawalR
 	}
 
 	return nil
+}
+
+func (c *Client) ListPendingWithdrawals(ctx context.Context) ([]*WithdrawalEvent, error) {
+	end, err := c.ledger.GetLedgerEnd(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if end == 0 {
+		return nil, nil
+	}
+
+	tid := &lapiv2.Identifier{
+		PackageId:  c.corePackageID(),
+		ModuleName: bridgeContractsModule,
+		EntityName: "WithdrawalEvent",
+	}
+	events, err := c.ledger.GetActiveContractsByTemplate(ctx, end, []string{c.cfg.OperatorParty}, tid)
+	if err != nil {
+		return nil, fmt.Errorf("query WithdrawalEvent: %w", err)
+	}
+
+	var pending []*WithdrawalEvent
+	for _, ce := range events {
+		if we := decodeWithdrawalEvent(ce, ""); we.Status == WithdrawalStatusPending {
+			pending = append(pending, we)
+		}
+	}
+	return pending, nil
 }
 
 func (c *Client) StreamWithdrawalEvents(ctx context.Context, offset string) <-chan *WithdrawalEvent {

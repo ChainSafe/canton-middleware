@@ -77,3 +77,25 @@ func TestChunkRange(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchFloor(t *testing.T) {
+	tests := []struct {
+		name       string
+		head       uint64
+		startBlock int64
+		window     uint64
+		want       uint64
+	}{
+		{name: "window below head", head: 50_000, window: 10_000, want: 40_000},
+		{name: "start block above window", head: 50_000, startBlock: 45_000, window: 10_000, want: 45_000},
+		{name: "head inside window", head: 5_000, window: 10_000, want: 0},
+		{name: "head inside window with start block", head: 5_000, startBlock: 1_000, window: 10_000, want: 1_000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := searchFloor(tt.head, tt.startBlock, tt.window); got != tt.want {
+				t.Fatalf("searchFloor() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

@@ -116,12 +116,10 @@ func (d *EthereumDestination) SubmitTransfer(ctx context.Context, event *relayer
 		return "", false, fmt.Errorf("parse amount: %w", err)
 	}
 
-	cantonTxHashBytes, err := hex.DecodeString(event.SourceTxHash)
+	cantonTxHash, err := withdrawalReplayKey(event.SourceTxHash)
 	if err != nil {
 		return "", false, fmt.Errorf("decode source tx hash: %w", err)
 	}
-	var cantonTxHash [32]byte
-	copy(cantonTxHash[:], cantonTxHashBytes)
 
 	alreadyProcessed, err := d.client.IsWithdrawalProcessed(ctx, cantonTxHash)
 	if err != nil {
@@ -147,6 +145,18 @@ func (d *EthereumDestination) SubmitTransfer(ctx context.Context, event *relayer
 	}
 
 	return txHash.Hex(), false, nil
+}
+
+// withdrawalReplayKey derives the bridge contract's processedCantonTxs key for a
+// withdrawal from its WithdrawalEvent contract ID (first 32 bytes).
+func withdrawalReplayKey(withdrawalContractID string) ([32]byte, error) {
+	var key [32]byte
+	b, err := hex.DecodeString(withdrawalContractID)
+	if err != nil {
+		return key, err
+	}
+	copy(key[:], b)
+	return key, nil
 }
 
 // bigIntToDecimal converts a wei big.Int to a Daml decimal string with the given decimal places.

@@ -117,3 +117,30 @@ func TestFindDepositContract_RequiresTxHash(t *testing.T) {
 		t.Fatal("expected an error for an empty tx hash")
 	}
 }
+
+func withdrawalContract(cid string, offset int64, status string) *lapiv2.CreatedEvent {
+	return &lapiv2.CreatedEvent{
+		ContractId: cid,
+		Offset:     offset,
+		CreateArguments: &lapiv2.Record{Fields: []*lapiv2.RecordField{
+			{Label: "status", Value: &lapiv2.Value{Sum: &lapiv2.Value_Variant{Variant: &lapiv2.Variant{Constructor: status}}}},
+		}},
+	}
+}
+
+func TestListPendingWithdrawals(t *testing.T) {
+	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
+		"WithdrawalEvent": {
+			withdrawalContract("pending-cid", 7, "Pending"),
+			withdrawalContract("completed-cid", 8, "Completed"),
+		},
+	}})
+
+	got, err := c.ListPendingWithdrawals(context.Background())
+	if err != nil {
+		t.Fatalf("ListPendingWithdrawals() failed: %v", err)
+	}
+	if len(got) != 1 || got[0].ContractID != "pending-cid" || got[0].EventID != "7-0" {
+		t.Fatalf("unexpected pending withdrawals: %+v", got)
+	}
+}

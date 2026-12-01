@@ -399,6 +399,73 @@ func (c *Client) WithdrawFromCanton(
 	return tx.Hash(), nil
 }
 
+// withdrawalSearchBlocks bounds how far back FindWithdrawalTxHash looks for a release.
+const withdrawalSearchBlocks = 10_000
+
+// FindWithdrawalTxHash returns the hash of the transaction that released the
+// withdrawal keyed by cantonTxHash to recipient, searching the most recent
+// withdrawalSearchBlocks blocks newest first. found is false if there is none.
+func (c *Client) FindWithdrawalTxHash(
+	ctx context.Context,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (txHash common.Hash, found bool, err error) {
+	head, err := c.GetLatestBlockNumber(ctx)
+	if err != nil {
+		return common.Hash{}, false, err
+	}
+
+	chunks := chunkRange(searchFloor(head, c.config.StartBlock, withdrawalSearchBlocks), head, c.config.MaxBlockRange)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		txHash, found, err = c.findWithdrawalInRange(ctx, chunks[i], token, recipient, cantonTxHash)
+		if err != nil || found {
+			return txHash, found, err
+		}
+	}
+	return common.Hash{}, false, nil
+}
+
+// searchFloor returns the lowest block of a backward search from head covering
+// at most window blocks and never going below startBlock.
+func searchFloor(head uint64, startBlock int64, window uint64) uint64 {
+	var floor uint64
+	if startBlock > 0 {
+		floor = uint64(startBlock)
+	}
+	if head > window && head-window > floor {
+		floor = head - window
+	}
+	return floor
+}
+
+func (c *Client) findWithdrawalInRange(
+	ctx context.Context,
+	r blockRange,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (common.Hash, bool, error) {
+	start := time.Now()
+	iter, err := c.bridge.FilterWithdrawFromCanton(
+		&bind.FilterOpts{Start: r.start, End: &r.end, Context: ctx},
+		[]common.Address{token},
+		[]common.Address{recipient},
+	)
+	c.observeRPC("filter_withdrawal_events", start, err)
+	if err != nil {
+		return common.Hash{}, false, fmt.Errorf("filter withdrawal events in [%d, %d]: %w", r.start, r.end, err)
+	}
+	defer iter.Close()
+
+	for iter.Next() {
+		if iter.Event.CantonTxHash == cantonTxHash {
+			return iter.Event.Raw.TxHash, true, nil
+		}
+	}
+	return common.Hash{}, false, iter.Error()
+}
+
 // IsWithdrawalProcessed checks if a Canton withdrawal has already been processed on EVM
 func (c *Client) IsWithdrawalProcessed(ctx context.Context, cantonTxHash [32]byte) (bool, error) {
 	start := time.Now()
