@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	canton "github.com/chainsafe/canton-middleware/pkg/cantonsdk/bridge"
+	"github.com/chainsafe/canton-middleware/pkg/ethereum"
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 	relayermocks "github.com/chainsafe/canton-middleware/pkg/relayer/engine/mocks"
 )
@@ -131,6 +132,50 @@ func TestEngine_Start_RestartsCantonProcessorOnUnexpectedStreamClose(t *testing.
 	}
 
 	t.Fatalf("expected canton stream restart, StreamWithdrawalEvents called %d times", streamCalls.Load())
+}
+
+func TestEngine_Start_RestartsEthereumProcessorAfterStreamError(t *testing.T) {
+	ctx := context.Background()
+	cfg := newEngineConfig()
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetChainState(mock.Anything, relayer.ChainCanton).
+		Return(&relayer.ChainState{ChainID: relayer.ChainCanton, Offset: "10"}, nil).Once()
+	store.EXPECT().GetChainState(mock.Anything, relayer.ChainEthereum).
+		Return(&relayer.ChainState{ChainID: relayer.ChainEthereum, LastBlock: 20}, nil).Once()
+
+	cantonClient := relayermocks.NewCantonBridge(t)
+	cantonClient.EXPECT().GetLatestLedgerOffset(mock.Anything).Return(int64(100), nil).Maybe()
+	cantonClient.EXPECT().StreamWithdrawalEvents(mock.Anything, "10").Return(make(chan *canton.WithdrawalEvent)).Maybe()
+
+	var watchCalls atomic.Int32
+	ethClient := relayermocks.NewEthereumBridgeClient(t)
+	ethClient.EXPECT().WatchDepositEvents(mock.Anything, uint64(20), mock.Anything).
+		RunAndReturn(func(ctx context.Context, _ uint64, _ func(*ethereum.DepositEvent) error) error {
+			if watchCalls.Add(1) == 1 {
+				return errors.New("rpc unavailable")
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	ethClient.EXPECT().GetLatestBlockNumber(mock.Anything).Return(uint64(20), nil).Maybe()
+	ethClient.EXPECT().GetLastScannedBlock().Return(uint64(20)).Maybe()
+
+	engine := NewEngine(cfg, cantonClient, ethClient, store, NewNopMetrics(), zap.NewNop())
+	if err := engine.Start(ctx); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	defer engine.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if watchCalls.Load() >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("expected ethereum processor restart, WatchDepositEvents called %d times", watchCalls.Load())
 }
 
 func TestEngine_RunReconciliation_CantonPendingQueryError(t *testing.T) {

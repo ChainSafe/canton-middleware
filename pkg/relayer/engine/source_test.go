@@ -21,8 +21,12 @@ import (
 
 func TestCantonSource_ExtractOffset(t *testing.T) {
 	source := engine.NewCantonSource(nil, "0xtoken", relayer.ChainCanton, engine.NewNopMetrics())
-	if got := source.ExtractOffset(&relayer.Event{ID: "12345-0"}); got != "12345" {
-		t.Fatalf("expected offset 12345, got %q", got)
+	// The offset before the event's transaction, so a restart replays its siblings.
+	if got := source.ExtractOffset(&relayer.Event{ID: "12345-0"}); got != "12344" {
+		t.Fatalf("expected offset 12344, got %q", got)
+	}
+	if got := source.ExtractOffset(&relayer.Event{ID: "1-0"}); got != "0" {
+		t.Fatalf("expected offset 0, got %q", got)
 	}
 	if got := source.ExtractOffset(&relayer.Event{ID: "bad"}); got != "" {
 		t.Fatalf("expected empty offset for malformed event id, got %q", got)
@@ -101,8 +105,13 @@ func TestEthereumSource_ExtractOffset(t *testing.T) {
 	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 0}); got != "" {
 		t.Fatalf("expected empty offset for block 0, got %q", got)
 	}
-	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123}); got != "123" {
-		t.Fatalf("expected offset 123, got %q", got)
+	// A deposit's block may hold more deposits: persist the block before it.
+	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123}); got != "122" {
+		t.Fatalf("expected offset 122 for a deposit, got %q", got)
+	}
+	// A checkpoint marks a fully scanned range: persist its block.
+	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123, Checkpoint: true}); got != "123" {
+		t.Fatalf("expected offset 123 for a checkpoint, got %q", got)
 	}
 }
 

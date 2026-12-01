@@ -615,11 +615,14 @@ func (c *Client) streamWithdrawalEventsOnce(ctx context.Context, offset string, 
 
 			select {
 			case outCh <- we:
-				*lastOffset = strconv.FormatInt(created.Offset, 10)
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
+
+		// Advance only once every event of the transaction is delivered, so a
+		// reconnect mid-transaction replays it instead of skipping its rest.
+		*lastOffset = strconv.FormatInt(tx.GetOffset(), 10)
 	}
 }
 
