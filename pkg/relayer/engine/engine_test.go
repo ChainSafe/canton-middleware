@@ -232,6 +232,28 @@ func TestEngine_RunReconciliation_BeforeRetryDelayDoesNothing(t *testing.T) {
 	}
 }
 
+func TestEngine_RunReconciliation_WithdrawalNotRetriedWithinReceiptWindow(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{}
+	cfg.RetryDelay = time.Second
+
+	// Past RetryDelay but still inside the window in which the processor may be
+	// waiting for the first release's receipt.
+	transfer := &relayer.Transfer{ID: "t1", Direction: relayer.DirectionCantonToEthereum, UpdatedAt: time.Now().Add(-2 * time.Second)}
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.ethDest = relayermocks.NewDestination(t)
+	engine.cantonDest = nil
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
 func TestEngine_RunReconciliation_RetrySuccessUpdatesCompletedWithHash(t *testing.T) {
 	ctx := context.Background()
 	cfg := &relayer.Config{}
@@ -249,8 +271,8 @@ func TestEngine_RunReconciliation_RetrySuccessUpdatesCompletedWithHash(t *testin
 		Recipient:         "bob",
 		Nonce:             1,
 		SourceBlockNumber: 5,
-		UpdatedAt:         time.Now().Add(-2 * time.Second),
-		CreatedAt:         time.Now().Add(-1 * time.Minute),
+		UpdatedAt:         time.Now().Add(-minWithdrawalRetryDelay - time.Second),
+		CreatedAt:         time.Now().Add(-time.Hour),
 	}
 
 	store := relayermocks.NewBridgeStore(t)
@@ -284,7 +306,7 @@ func TestEngine_RunReconciliation_RetrySuccessUpdateErrorIgnored(t *testing.T) {
 	cfg := &relayer.Config{}
 	cfg.RetryDelay = time.Second
 
-	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-2 * time.Second), CreatedAt: time.Now().Add(-1 * time.Minute)}
+	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second), CreatedAt: time.Now().Add(-time.Hour)}
 
 	store := relayermocks.NewBridgeStore(t)
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
@@ -348,7 +370,7 @@ func TestEngine_RunReconciliation_RetryFailureIncrementsRetryCount(t *testing.T)
 	cfg := &relayer.Config{}
 	cfg.RetryDelay = time.Second
 
-	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-2 * time.Second), CreatedAt: time.Now().Add(-1 * time.Minute)}
+	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second), CreatedAt: time.Now().Add(-time.Hour)}
 
 	store := relayermocks.NewBridgeStore(t)
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
@@ -373,7 +395,7 @@ func TestEngine_RunReconciliation_RetryFailureIncrementErrorIgnored(t *testing.T
 	cfg := &relayer.Config{}
 	cfg.RetryDelay = time.Second
 
-	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-2 * time.Second), CreatedAt: time.Now().Add(-1 * time.Minute)}
+	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second), CreatedAt: time.Now().Add(-time.Hour)}
 
 	store := relayermocks.NewBridgeStore(t)
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
@@ -398,7 +420,7 @@ func TestEngine_RunReconciliation_NilDestinationIsNoOp(t *testing.T) {
 	cfg := &relayer.Config{}
 	cfg.RetryDelay = time.Second
 
-	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-2 * time.Second), CreatedAt: time.Now().Add(-1 * time.Minute)}
+	transfer := &relayer.Transfer{ID: "t1", UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second), CreatedAt: time.Now().Add(-time.Hour)}
 
 	store := relayermocks.NewBridgeStore(t)
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
