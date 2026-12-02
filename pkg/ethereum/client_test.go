@@ -166,4 +166,17 @@ func TestWaitForSuccess_NotMinedBeforeTimeout(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
+	var pending *PendingReleaseError
+	if !errors.As(err, &pending) || pending.TxHash != tx.Hash() {
+		t.Fatalf("expected a PendingReleaseError for %s, got %v", tx.Hash().Hex(), err)
+	}
+}
+
+func TestWaitForSuccess_RevertIsNotPending(t *testing.T) {
+	tx := types.NewTx(&types.LegacyTx{Nonce: 1})
+	backend := &fakeReceiptBackend{receipt: &types.Receipt{Status: types.ReceiptStatusFailed, BlockNumber: big.NewInt(7)}}
+	var pending *PendingReleaseError
+	if err := waitForSuccess(context.Background(), backend, tx, time.Second); errors.As(err, &pending) {
+		t.Fatalf("a reverted release must not be reported as pending: %v", err)
+	}
 }

@@ -550,3 +550,96 @@ func TestEngine_CompleteReleasedWithdrawals_ReleaseNotFoundIsNotSearchedAgainSoo
 	e.completeReleasedWithdrawals(ctx)
 	e.completeReleasedWithdrawals(ctx)
 }
+
+func pendingReleaseTransfer() *relayer.Transfer {
+	release := "0x00000000000000000000000000000000000000000000000000000000000000aa"
+	return &relayer.Transfer{
+		ID:                "t1",
+		Direction:         relayer.DirectionCantonToEthereum,
+		DestinationTxHash: &release,
+		UpdatedAt:         time.Now().Add(-minWithdrawalRetryDelay - time.Second),
+		CreatedAt:         time.Now().Add(-time.Hour),
+	}
+}
+
+func TestEngine_RunReconciliation_DoesNotResendPendingRelease(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 5, RetryDelay: time.Second}
+	transfer := pendingReleaseTransfer()
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+
+	ethClient := relayermocks.NewEthereumBridgeClient(t)
+	ethClient.EXPECT().IsTransactionPending(ctx, common.HexToHash(*transfer.DestinationTxHash)).Return(true, nil).Once()
+
+	// No SubmitTransfer and no IncrementRetryCount: the strict mocks fail on either.
+	engine := newReconciliationEngine(cfg, store)
+	engine.ethClient = ethClient
+	engine.ethDest = relayermocks.NewDestination(t)
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
+func TestEngine_RunReconciliation_MinedReleaseCompletesWithStoredHash(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 5, RetryDelay: time.Second}
+	transfer := pendingReleaseTransfer()
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().UpdateTransferStatus(ctx, "t1", relayer.TransferStatusCompleted, transfer.DestinationTxHash, (*string)(nil)).
+		Return(nil).Once()
+
+	ethClient := relayermocks.NewEthereumBridgeClient(t)
+	ethClient.EXPECT().IsTransactionPending(ctx, common.HexToHash(*transfer.DestinationTxHash)).Return(false, nil).Once()
+
+	dest := relayermocks.NewDestination(t)
+	dest.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).Return("", true, nil).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.ethClient = ethClient
+	engine.ethDest = dest
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
+func TestEngine_RunReconciliation_RetryTimeoutRecordsReleaseWithoutCountingFailure(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 5, RetryDelay: time.Second}
+	transfer := &relayer.Transfer{
+		ID:        "t1",
+		Direction: relayer.DirectionCantonToEthereum,
+		UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second),
+		CreatedAt: time.Now().Add(-time.Hour),
+	}
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().UpdateTransferStatus(
+		ctx,
+		"t1",
+		relayer.TransferStatusPending,
+		mock.MatchedBy(func(v *string) bool { return v != nil && *v == "0xrelease" }),
+		mock.Anything,
+	).Return(nil).Once()
+
+	dest := relayermocks.NewDestination(t)
+	dest.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()
+	dest.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).
+		Return("0xrelease", false, errors.New("release not mined yet")).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.ethDest = dest
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
