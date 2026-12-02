@@ -8,12 +8,19 @@ package api_test
 import (
 	"context"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
 
+	cantoneth "github.com/chainsafe/canton-middleware/pkg/ethereum"
 	"github.com/chainsafe/canton-middleware/tests/e2e/devstack/presets"
+	"github.com/chainsafe/canton-middleware/tests/e2e/devstack/stack"
 )
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -193,6 +200,107 @@ func TestRPC_GetLogs(t *testing.T) {
 	if _, err = sys.APIServer.RPC().FilterLogs(ctx, ethereum.FilterQuery{Addresses: []common.Address{tokenAddr}}); err != nil {
 		t.Fatalf("eth_getLogs (open range): %v", err)
 	}
+}
+
+// TestRPC_GetLogs_Filters sends a DEMO transfer through eth_sendRawTransaction
+// and checks that eth_getLogs applies address, topic and blockHash filters,
+// including the sender-0x…dead query from the Milestone 2 review.
+func TestRPC_GetLogs_Filters(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewFullStack(t)
+	ctx := context.Background()
+	client := sys.APIServer.RPC()
+
+	sender := sys.DSL.RegisterUser(ctx, t, sys.Accounts.User1)
+	sys.DSL.RegisterUser(ctx, t, sys.Accounts.User2)
+	sys.DSL.MintDEMO(ctx, t, sender.Party, "5")
+	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.DEMO, sys.Accounts.User1.Address, "5")
+
+	demo := sys.Tokens.DEMO.Address
+	oneDEMO := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(sys.Tokens.DEMO.Decimals)), nil)
+	txHash := sendERC20Transfer(ctx, t, client, sys.Accounts.User1, demo, sys.Accounts.User2.Address, oneDEMO)
+	receipt := sys.DSL.WaitForAPITxReceipt(ctx, t, txHash)
+
+	transferSig := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	from := common.BytesToHash(sys.Accounts.User1.Address.Bytes())
+	to := common.BytesToHash(sys.Accounts.User2.Address.Bytes())
+	dead := common.HexToHash("0x000000000000000000000000000000000000dEaD")
+	block := new(big.Int).Set(receipt.BlockNumber)
+
+	// The test accounts are unique to this test, so filters on them see only its transfer.
+	cases := []struct {
+		name  string
+		query ethereum.FilterQuery
+		want  int
+	}{
+		{"token, Transfer and sender", ethereum.FilterQuery{
+			Addresses: []common.Address{demo}, Topics: [][]common.Hash{{transferSig}, {from}}, FromBlock: block, ToBlock: block,
+		}, 1},
+		{"recipient only", ethereum.FilterQuery{Topics: [][]common.Hash{nil, nil, {to}}, FromBlock: block, ToBlock: block}, 1},
+		{"sender among alternatives", ethereum.FilterQuery{
+			Topics: [][]common.Hash{nil, {dead, from}}, FromBlock: block, ToBlock: block,
+		}, 1},
+		{"recipient among alternatives", ethereum.FilterQuery{
+			Topics: [][]common.Hash{nil, nil, {dead, to}}, FromBlock: block, ToBlock: block,
+		}, 1},
+		{"blockHash and sender", ethereum.FilterQuery{BlockHash: &receipt.BlockHash, Topics: [][]common.Hash{nil, {from}}}, 1},
+		{"sender 0x…dead matches nothing", ethereum.FilterQuery{
+			Addresses: []common.Address{demo}, Topics: [][]common.Hash{{transferSig}, {dead}},
+		}, 0},
+		{"another token matches nothing", ethereum.FilterQuery{
+			Addresses: []common.Address{sys.Tokens.USDCx.Address}, Topics: [][]common.Hash{nil, {from}},
+		}, 0},
+	}
+	for _, tc := range cases {
+		logs, err := client.FilterLogs(ctx, tc.query)
+		if err != nil {
+			t.Fatalf("%s: eth_getLogs: %v", tc.name, err)
+		}
+		if len(logs) != tc.want {
+			t.Fatalf("%s: got %d logs want %d", tc.name, len(logs), tc.want)
+		}
+		if tc.want == 1 && logs[0].TxHash != txHash {
+			t.Fatalf("%s: got log for tx %s want %s", tc.name, logs[0].TxHash.Hex(), txHash.Hex())
+		}
+	}
+}
+
+// sendERC20Transfer signs an ERC-20 transfer with the account's key and submits
+// it through the api-server's eth_sendRawTransaction.
+func sendERC20Transfer(
+	ctx context.Context, t *testing.T, client *ethclient.Client, from stack.Account, token, to common.Address, amount *big.Int,
+) common.Hash {
+	t.Helper()
+	key, err := crypto.HexToECDSA(from.PrivateKey)
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	chainID, err := client.ChainID(ctx)
+	if err != nil {
+		t.Fatalf("eth_chainId: %v", err)
+	}
+	nonce, err := client.PendingNonceAt(ctx, from.Address)
+	if err != nil {
+		t.Fatalf("eth_getTransactionCount: %v", err)
+	}
+	erc20, err := abi.JSON(strings.NewReader(cantoneth.ERC20ABI))
+	if err != nil {
+		t.Fatalf("parse ERC-20 ABI: %v", err)
+	}
+	data, err := erc20.Pack("transfer", to, amount)
+	if err != nil {
+		t.Fatalf("pack transfer: %v", err)
+	}
+	tx := gethtypes.NewTx(&gethtypes.LegacyTx{Nonce: nonce, To: &token, Gas: 100_000, GasPrice: big.NewInt(1), Data: data})
+	signed, err := gethtypes.SignTx(tx, gethtypes.LatestSignerForChainID(chainID), key)
+	if err != nil {
+		t.Fatalf("sign transfer: %v", err)
+	}
+	if err = client.SendTransaction(ctx, signed); err != nil {
+		t.Fatalf("eth_sendRawTransaction: %v", err)
+	}
+	return signed.Hash()
 }
 
 // TestRPC_GetBlockByNumber verifies that eth_getBlockByNumber with "latest"
