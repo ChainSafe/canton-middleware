@@ -13,10 +13,14 @@ import (
 	"github.com/chainsafe/canton-middleware/pkg/ethereum/contracts"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"go.uber.org/zap"
 )
+
+// WithdrawalReceiptTimeout bounds how long WithdrawFromCanton waits for the release to be mined.
+const WithdrawalReceiptTimeout = 5 * time.Minute
 
 // Client represents an Ethereum client
 type Client struct {
@@ -396,7 +400,30 @@ func (c *Client) WithdrawFromCanton(
 		zap.String("tx_hash", tx.Hash().Hex()),
 		zap.Uint64("nonce", nonce.Uint64()))
 
+	start = time.Now()
+	err = waitForSuccess(ctx, c.client, tx, WithdrawalReceiptTimeout)
+	c.observeRPC("wait_withdrawal_receipt", start, err)
+	if err != nil {
+		return common.Hash{}, err
+	}
+
 	return tx.Hash(), nil
+}
+
+// waitForSuccess waits up to timeout for tx to be mined and returns an error
+// unless its receipt reports success.
+func waitForSuccess(ctx context.Context, backend bind.DeployBackend, tx *types.Transaction, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	receipt, err := bind.WaitMined(waitCtx, backend, tx)
+	if err != nil {
+		return fmt.Errorf("wait for transaction %s: %w", tx.Hash().Hex(), err)
+	}
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return fmt.Errorf("transaction %s reverted in block %s", tx.Hash().Hex(), receipt.BlockNumber)
+	}
+	return nil
 }
 
 // IsWithdrawalProcessed checks if a Canton withdrawal has already been processed on EVM

@@ -3,8 +3,17 @@
 package ethereum
 
 import (
+	"context"
+	"errors"
+	"math/big"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 func TestChunkRange(t *testing.T) {
@@ -75,5 +84,64 @@ func TestChunkRange(t *testing.T) {
 					tt.start, tt.end, tt.maxRange, got, tt.want)
 			}
 		})
+	}
+}
+
+type fakeReceiptBackend struct {
+	receipt *types.Receipt
+	err     error
+}
+
+func (f *fakeReceiptBackend) TransactionReceipt(context.Context, common.Hash) (*types.Receipt, error) {
+	return f.receipt, f.err
+}
+
+func (*fakeReceiptBackend) CodeAt(context.Context, common.Address, *big.Int) ([]byte, error) {
+	return nil, nil
+}
+
+func TestWaitForSuccess(t *testing.T) {
+	tx := types.NewTx(&types.LegacyTx{Nonce: 1})
+
+	tests := []struct {
+		name    string
+		backend *fakeReceiptBackend
+		timeout time.Duration
+		wantErr string
+	}{
+		{
+			name:    "successful receipt",
+			backend: &fakeReceiptBackend{receipt: &types.Receipt{Status: types.ReceiptStatusSuccessful, BlockNumber: big.NewInt(7)}},
+			timeout: time.Second,
+		},
+		{
+			name:    "reverted receipt",
+			backend: &fakeReceiptBackend{receipt: &types.Receipt{Status: types.ReceiptStatusFailed, BlockNumber: big.NewInt(7)}},
+			timeout: time.Second,
+			wantErr: "reverted in block 7",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := waitForSuccess(context.Background(), tt.backend, tx, tt.timeout)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestWaitForSuccess_NotMinedBeforeTimeout(t *testing.T) {
+	tx := types.NewTx(&types.LegacyTx{Nonce: 1})
+	err := waitForSuccess(context.Background(), &fakeReceiptBackend{err: ethereum.NotFound}, tx, 10*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}
 }

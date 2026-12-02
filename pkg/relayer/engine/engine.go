@@ -25,6 +25,11 @@ import (
 // and eligible for retry during reconciliation.
 const stuckTransferThreshold = 15 * time.Minute
 
+// minWithdrawalRetryDelay keeps reconciliation from retrying a Canton→Ethereum
+// transfer while its first release may still be waiting for a receipt, which
+// would submit a duplicate release.
+const minWithdrawalRetryDelay = ethereum.WithdrawalReceiptTimeout + time.Minute
+
 const (
 	cantonProcessorRestartInitialBackoff = 1 * time.Second
 	cantonProcessorRestartMaxBackoff     = 30 * time.Second
@@ -515,7 +520,7 @@ func (e *Engine) runReconciliation(ctx context.Context) error {
 	}
 
 	for _, t := range cantonPending {
-		e.maybeRetryTransfer(ctx, t, e.ethDest, maxRetries, retryDelay)
+		e.maybeRetryTransfer(ctx, t, e.ethDest, maxRetries, max(retryDelay, minWithdrawalRetryDelay))
 	}
 	for _, t := range ethPending {
 		e.maybeRetryTransfer(ctx, t, e.cantonDest, maxRetries, retryDelay)
