@@ -35,6 +35,8 @@ type Source interface {
 // Destination defines the interface for submitting transfers to a chain.
 // SubmitTransfer returns (destTxHash, skipped, err). skipped=true means the transfer
 // was already processed on the destination chain (idempotent, treat as success).
+// With a non-nil err, a non-empty destTxHash names a transaction that was submitted
+// but not confirmed, which may still be mined.
 //
 //go:generate mockery --name Destination --output mocks --outpkg mocks --filename mock_destination.go --with-expecter
 type Destination interface {
@@ -172,8 +174,13 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 		p.metrics.IncTransactionsSent(p.destination.GetChainID(), TxStatusFailed)
 		p.metrics.IncEventProcessingErrors(p.source.GetChainID(), StageSubmit)
 		errMsg := submitErr.Error()
-		// Keep failed submissions pending so reconciliation can retry them.
-		if updateErr := p.store.UpdateTransferStatus(ctx, event.ID, relayer.TransferStatusPending, nil, &errMsg); updateErr != nil {
+		// Keep failed submissions pending so reconciliation can retry them, with the
+		// submitted-but-unconfirmed transaction, if any, so a retry does not resend it.
+		var destTxHashPtr *string
+		if destTxHash != "" {
+			destTxHashPtr = &destTxHash
+		}
+		if updateErr := p.store.UpdateTransferStatus(ctx, event.ID, relayer.TransferStatusPending, destTxHashPtr, &errMsg); updateErr != nil {
 			p.logger.Warn("Failed to keep transfer pending after submission error", zap.String("id", event.ID), zap.Error(updateErr))
 		}
 		return fmt.Errorf("submission failed: %w", submitErr)

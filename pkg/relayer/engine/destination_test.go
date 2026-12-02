@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/mock"
 	"go.uber.org/zap"
 
 	bridgesdk "github.com/chainsafe/canton-middleware/pkg/cantonsdk/bridge"
+	"github.com/chainsafe/canton-middleware/pkg/ethereum"
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 	"github.com/chainsafe/canton-middleware/pkg/relayer/engine"
 	relayermocks "github.com/chainsafe/canton-middleware/pkg/relayer/engine/mocks"
@@ -232,5 +234,34 @@ func TestEthereumDestination_SubmitTransfer_Success(t *testing.T) {
 	}
 	if txHash != common.HexToHash("0x1234").Hex() {
 		t.Fatalf("unexpected tx hash: got %s want %s", txHash, common.HexToHash("0x1234").Hex())
+	}
+}
+
+func TestEthereumDestination_SubmitTransfer_PendingReleaseReturnsHash(t *testing.T) {
+	ctx := context.Background()
+	ethClient := relayermocks.NewEthereumBridgeClient(t)
+
+	var cantonTxHash [32]byte
+	for i := range cantonTxHash {
+		cantonTxHash[i] = 0xab
+	}
+	release := common.HexToHash("0xbeef")
+
+	ethClient.EXPECT().IsWithdrawalProcessed(ctx, cantonTxHash).Return(false, nil)
+	ethClient.EXPECT().WithdrawFromCanton(ctx, mock.Anything, mock.Anything, mock.Anything, mock.Anything, cantonTxHash).
+		Return(release, &ethereum.PendingReleaseError{TxHash: release, Err: context.DeadlineExceeded})
+
+	destination := engine.NewEthereumDestination(ethClient, relayer.ChainEthereum, zap.NewNop())
+	txHash, skipped, err := destination.SubmitTransfer(ctx, &relayer.Event{
+		TokenAddress: "0x2222222222222222222222222222222222222222",
+		Recipient:    "0x1111111111111111111111111111111111111111",
+		Amount:       "1",
+		SourceTxHash: strings.Repeat("ab", 32),
+	})
+	if err == nil || skipped {
+		t.Fatalf("expected an error for an unconfirmed release, got skipped=%v err=%v", skipped, err)
+	}
+	if txHash != release.Hex() {
+		t.Fatalf("expected the pending release hash %s, got %q", release.Hex(), txHash)
 	}
 }

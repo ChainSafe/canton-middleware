@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	canton "github.com/chainsafe/canton-middleware/pkg/cantonsdk/bridge"
+	"github.com/chainsafe/canton-middleware/pkg/ethereum"
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 )
 
@@ -131,6 +133,10 @@ func (d *EthereumDestination) SubmitTransfer(ctx context.Context, event *relayer
 		cantonTxHash,
 	)
 	if err != nil {
+		var pending *ethereum.PendingReleaseError
+		if errors.As(err, &pending) {
+			return pending.TxHash.Hex(), false, fmt.Errorf("withdraw from canton on EVM: %w", err)
+		}
 		return "", false, fmt.Errorf("withdraw from canton on EVM: %w", err)
 	}
 

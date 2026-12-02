@@ -5,12 +5,14 @@ package ethereum
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"math/big"
 	"sync"
 	"time"
 
 	"github.com/chainsafe/canton-middleware/pkg/ethereum/contracts"
+	geth "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -21,6 +23,20 @@ import (
 
 // WithdrawalReceiptTimeout bounds how long WithdrawFromCanton waits for the release to be mined.
 const WithdrawalReceiptTimeout = 5 * time.Minute
+
+// PendingReleaseError reports a release that was broadcast but not mined while
+// WithdrawFromCanton waited. It may still be mined, so it must not be resent
+// while IsTransactionPending reports it pending.
+type PendingReleaseError struct {
+	TxHash common.Hash
+	Err    error
+}
+
+func (e *PendingReleaseError) Error() string {
+	return fmt.Sprintf("release %s not mined yet: %v", e.TxHash.Hex(), e.Err)
+}
+
+func (e *PendingReleaseError) Unwrap() error { return e.Err }
 
 // Client represents an Ethereum client
 type Client struct {
@@ -404,6 +420,10 @@ func (c *Client) WithdrawFromCanton(
 	err = waitForSuccess(ctx, c.client, tx, WithdrawalReceiptTimeout)
 	c.observeRPC("wait_withdrawal_receipt", start, err)
 	if err != nil {
+		var pending *PendingReleaseError
+		if errors.As(err, &pending) {
+			return tx.Hash(), err
+		}
 		return common.Hash{}, err
 	}
 
@@ -418,12 +438,24 @@ func waitForSuccess(ctx context.Context, backend bind.DeployBackend, tx *types.T
 
 	receipt, err := bind.WaitMined(waitCtx, backend, tx)
 	if err != nil {
-		return fmt.Errorf("wait for transaction %s: %w", tx.Hash().Hex(), err)
+		return &PendingReleaseError{TxHash: tx.Hash(), Err: err}
 	}
 	if receipt.Status != types.ReceiptStatusSuccessful {
 		return fmt.Errorf("transaction %s reverted in block %s", tx.Hash().Hex(), receipt.BlockNumber)
 	}
 	return nil
+}
+
+// IsTransactionPending reports whether txHash is known to the node and not yet
+// mined. A transaction the node no longer knows (dropped) is not pending.
+func (c *Client) IsTransactionPending(ctx context.Context, txHash common.Hash) (bool, error) {
+	start := time.Now()
+	_, pending, err := c.client.TransactionByHash(ctx, txHash)
+	c.observeRPC("transaction_by_hash", start, err)
+	if errors.Is(err, geth.NotFound) {
+		return false, nil
+	}
+	return pending, err
 }
 
 // IsWithdrawalProcessed checks if a Canton withdrawal has already been processed on EVM
