@@ -549,7 +549,8 @@ func (e *Engine) runReconciliation(ctx context.Context) error {
 // completeReleasedWithdrawals marks WithdrawalEvents complete on Canton once
 // their release has happened on Ethereum. The post-submit hook does this after a
 // first-attempt release; this catches the rest: releases made by a reconciliation
-// retry, releases found already processed, and hook failures.
+// retry, releases found already processed, hook failures, and transfers marked
+// failed whose release was mined after all.
 func (e *Engine) completeReleasedWithdrawals(ctx context.Context) {
 	if e.cantonClient == nil || e.ethClient == nil {
 		return
@@ -579,7 +580,7 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 	if err != nil {
 		return false, fmt.Errorf("get transfer: %w", err)
 	}
-	if t == nil || t.Status != relayer.TransferStatusCompleted {
+	if t == nil || (t.Status != relayer.TransferStatusCompleted && t.Status != relayer.TransferStatusFailed) {
 		// Not released by this relayer, or still being submitted or retried.
 		return false, nil
 	}
@@ -618,6 +619,15 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		}
 		delete(e.releaseLookupMisses, w.ContractID)
 		evmTxHash = txHash.Hex()
+	}
+
+	if t.Status == relayer.TransferStatusFailed {
+		// Retries were given up, but a release submitted earlier was mined.
+		if err := e.store.UpdateTransferStatus(ctx, w.EventID, relayer.TransferStatusCompleted, &evmTxHash, nil); err != nil {
+			return false, fmt.Errorf("mark released transfer completed: %w", err)
+		}
+		e.logger.Info("Transfer marked failed was released on Ethereum; marked completed",
+			zap.String("id", w.EventID), zap.String("release_tx", evmTxHash))
 	}
 
 	if err := e.cantonClient.CompleteWithdrawal(ctx, canton.CompleteWithdrawalRequest{
