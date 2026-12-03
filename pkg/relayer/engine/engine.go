@@ -571,11 +571,9 @@ func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, de
 	e.retryStuckTransfer(ctx, t, dest)
 }
 
-// completeIfMinted handles a deposit that exhausted its retries although its last
-// mint may have committed while the client saw an error. It marks the deposit
-// completed if the ledger shows it minted, and reports whether the transfer is
-// settled for this run. A failed ledger read also settles it, so that an
-// unknown outcome is never recorded as failed.
+// completeIfMinted marks a deposit that exhausted its retries as completed if
+// the ledger shows it minted, and reports whether the transfer is settled for
+// this run. A failed ledger read also settles it: an unknown outcome is not failed.
 func (e *Engine) completeIfMinted(ctx context.Context, t *relayer.Transfer) bool {
 	if t.Direction != relayer.DirectionEthereumToCanton || e.cantonClient == nil {
 		return false
