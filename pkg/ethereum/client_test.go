@@ -12,8 +12,12 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"go.uber.org/zap"
+
+	"github.com/chainsafe/canton-middleware/pkg/ethereum/contracts"
 )
 
 func TestChunkRange(t *testing.T) {
@@ -178,5 +182,99 @@ func TestWaitForSuccess_RevertIsNotPending(t *testing.T) {
 	var pending *PendingReleaseError
 	if err := waitForSuccess(context.Background(), backend, tx, time.Second); errors.As(err, &pending) {
 		t.Fatalf("a reverted release must not be reported as pending: %v", err)
+	}
+}
+
+// fakeLogBackend serves logs by block range. Other ContractBackend methods
+// panic through the nil embedded interface.
+type fakeLogBackend struct {
+	bind.ContractBackend
+	logs    []types.Log
+	queried [][2]uint64
+}
+
+func (f *fakeLogBackend) FilterLogs(_ context.Context, q ethereum.FilterQuery) ([]types.Log, error) {
+	from, to := q.FromBlock.Uint64(), q.ToBlock.Uint64()
+	f.queried = append(f.queried, [2]uint64{from, to})
+	var out []types.Log
+	for _, l := range f.logs {
+		if l.BlockNumber >= from && l.BlockNumber <= to {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+func withdrawLog(t *testing.T, block uint64, txHash common.Hash, token, recipient common.Address, key [32]byte) types.Log {
+	t.Helper()
+	parsed, err := contracts.CantonBridgeMetaData.GetAbi()
+	if err != nil {
+		t.Fatalf("bridge ABI: %v", err)
+	}
+	ev := parsed.Events["WithdrawFromCanton"]
+	data, err := ev.Inputs.NonIndexed().Pack(big.NewInt(1), big.NewInt(0), key)
+	if err != nil {
+		t.Fatalf("pack event data: %v", err)
+	}
+	return types.Log{
+		Topics:      []common.Hash{ev.ID, common.BytesToHash(token.Bytes()), common.BytesToHash(recipient.Bytes())},
+		Data:        data,
+		BlockNumber: block,
+		TxHash:      txHash,
+	}
+}
+
+func newSearchClient(t *testing.T, backend *fakeLogBackend) *Client {
+	t.Helper()
+	bridge, err := contracts.NewCantonBridge(common.Address{}, backend)
+	if err != nil {
+		t.Fatalf("bind bridge: %v", err)
+	}
+	return &Client{
+		config:  &Config{MaxBlockRange: 100},
+		bridge:  bridge,
+		metrics: NewNopMetrics(),
+		logger:  zap.NewNop(),
+	}
+}
+
+func TestFindWithdrawalFrom_NewestFirstAndStopsOnMatch(t *testing.T) {
+	token := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	recipient := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	key := [32]byte{0xab}
+	other := [32]byte{0xcd}
+	release := common.HexToHash("0xbeef")
+
+	backend := &fakeLogBackend{logs: []types.Log{
+		withdrawLog(t, 150, common.HexToHash("0x01"), token, recipient, other),
+		withdrawLog(t, 120, release, token, recipient, key),
+	}}
+	c := newSearchClient(t, backend)
+
+	got, found, err := c.findWithdrawalFrom(context.Background(), 250, token, recipient, key)
+	if err != nil || !found || got != release {
+		t.Fatalf("expected release %s, got %s found=%v err=%v", release.Hex(), got.Hex(), found, err)
+	}
+	// Chunks [200,250] then [100,199]; the match stops the search before [0,99].
+	want := [][2]uint64{{200, 250}, {100, 199}}
+	if !reflect.DeepEqual(backend.queried, want) {
+		t.Fatalf("queried ranges = %v, want %v", backend.queried, want)
+	}
+}
+
+func TestFindWithdrawalFrom_NotFound(t *testing.T) {
+	token := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	recipient := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	backend := &fakeLogBackend{logs: []types.Log{
+		withdrawLog(t, 150, common.HexToHash("0x01"), token, recipient, [32]byte{0xcd}),
+	}}
+	c := newSearchClient(t, backend)
+
+	_, found, err := c.findWithdrawalFrom(context.Background(), 250, token, recipient, [32]byte{0xab})
+	if err != nil || found {
+		t.Fatalf("expected not found, got found=%v err=%v", found, err)
+	}
+	if len(backend.queried) != 3 {
+		t.Fatalf("expected all 3 chunks searched, got %v", backend.queried)
 	}
 }

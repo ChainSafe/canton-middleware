@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"math/rand/v2"
 	"strconv"
 	"sync"
 	"time"
@@ -26,7 +27,8 @@ import (
 const stuckTransferThreshold = 15 * time.Minute
 
 // releaseLookupRetryInterval is how long completeReleasedWithdrawals waits before
-// searching Ethereum logs again for a release it could not find.
+// searching Ethereum logs again for a release it could not find. A random share
+// of half the interval is added so misses do not all expire together.
 const releaseLookupRetryInterval = time.Hour
 
 // minWithdrawalRetryDelay keeps reconciliation from retrying a Canton→Ethereum
@@ -109,9 +111,12 @@ type Engine struct {
 	ethDest    Destination
 	cantonDest Destination
 
-	// releaseLookupMisses records when a release could not be found in Ethereum
-	// logs, by WithdrawalEvent contract ID. Only the reconcile goroutine uses it.
+	// releaseLookupMisses records, by WithdrawalEvent contract ID, when a release
+	// that could not be found in Ethereum logs may be searched for again.
+	// unreleasedWarned records completed transfers already reported as having no
+	// release on-chain. Only the reconcile goroutine uses either.
 	releaseLookupMisses map[string]time.Time
+	unreleasedWarned    map[string]struct{}
 
 	// cancel stops all internal goroutines; set by Start.
 	cancel context.CancelFunc
@@ -594,6 +599,9 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		return false, fmt.Errorf("check release: %w", err)
 	}
 	if !released {
+		if t.Status == relayer.TransferStatusCompleted {
+			e.warnCompletedWithoutRelease(w)
+		}
 		return false, nil
 	}
 
@@ -602,7 +610,7 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		evmTxHash = *t.DestinationTxHash
 	}
 	if evmTxHash == "" {
-		if missedAt, ok := e.releaseLookupMisses[w.ContractID]; ok && time.Since(missedAt) < releaseLookupRetryInterval {
+		if retryAt, ok := e.releaseLookupMisses[w.ContractID]; ok && time.Now().Before(retryAt) {
 			return false, nil
 		}
 		txHash, found, err := e.ethClient.FindWithdrawalTxHash(ctx,
@@ -614,7 +622,8 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 			if e.releaseLookupMisses == nil {
 				e.releaseLookupMisses = make(map[string]time.Time)
 			}
-			e.releaseLookupMisses[w.ContractID] = time.Now()
+			jitter := rand.N(releaseLookupRetryInterval / 2) //nolint:gosec // spreading retries, not security
+			e.releaseLookupMisses[w.ContractID] = time.Now().Add(releaseLookupRetryInterval + jitter)
 			return false, errors.New("release transaction not found in recent blocks")
 		}
 		delete(e.releaseLookupMisses, w.ContractID)
@@ -661,6 +670,21 @@ func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, de
 	}
 
 	e.retryStuckTransfer(ctx, t, dest)
+}
+
+// warnCompletedWithoutRelease reports, once per withdrawal, a transfer recorded
+// as completed whose release is not set on the bridge contract: the tokens were
+// burned on Canton but not released on Ethereum.
+func (e *Engine) warnCompletedWithoutRelease(w *canton.WithdrawalEvent) {
+	if _, done := e.unreleasedWarned[w.ContractID]; done {
+		return
+	}
+	if e.unreleasedWarned == nil {
+		e.unreleasedWarned = make(map[string]struct{})
+	}
+	e.unreleasedWarned[w.ContractID] = struct{}{}
+	e.logger.Warn("Withdrawal recorded as completed but not released on Ethereum; needs manual review",
+		zap.String("id", w.EventID), zap.String("contract_id", w.ContractID))
 }
 
 // retryStuckTransfer attempts to resubmit a pending transfer that has been stuck.

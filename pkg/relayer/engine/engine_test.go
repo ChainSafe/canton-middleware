@@ -677,3 +677,33 @@ func TestEngine_CompleteReleasedWithdrawals_LeavesFailedTransferWithoutRelease(t
 
 	e.completeReleasedWithdrawals(ctx)
 }
+
+func TestEngine_CompleteReleasedWithdrawals_WarnsOnceForCompletedWithoutRelease(t *testing.T) {
+	ctx := context.Background()
+	e, store, cantonClient, ethClient := newCatchUpEngine(t)
+
+	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil).Twice()
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted}, nil).Twice()
+	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(false, nil).Twice()
+
+	e.completeReleasedWithdrawals(ctx)
+	e.completeReleasedWithdrawals(ctx)
+
+	if _, warned := e.unreleasedWarned[testWithdrawalCID]; !warned || len(e.unreleasedWarned) != 1 {
+		t.Fatalf("expected one recorded warning, got %v", e.unreleasedWarned)
+	}
+}
+
+func TestEngine_RunReconciliation_RunsWithdrawalCatchUp(t *testing.T) {
+	ctx := context.Background()
+	e, store, cantonClient, _ := newCatchUpEngine(t)
+	e.config.RetryDelay = time.Second
+
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return(nil, nil).Once()
+
+	if err := e.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}

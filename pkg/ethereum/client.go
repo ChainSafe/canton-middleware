@@ -446,7 +446,17 @@ func (c *Client) FindWithdrawalTxHash(
 	if err != nil {
 		return common.Hash{}, false, err
 	}
+	return c.findWithdrawalFrom(ctx, head, token, recipient, cantonTxHash)
+}
 
+// findWithdrawalFrom searches backward from head for the release, as FindWithdrawalTxHash.
+func (c *Client) findWithdrawalFrom(
+	ctx context.Context,
+	head uint64,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (txHash common.Hash, found bool, err error) {
 	chunks := chunkRange(searchFloor(head, c.config.StartBlock, withdrawalSearchBlocks), head, c.config.MaxBlockRange)
 	for i := len(chunks) - 1; i >= 0; i-- {
 		txHash, found, err = c.findWithdrawalInRange(ctx, chunks[i], token, recipient, cantonTxHash)
