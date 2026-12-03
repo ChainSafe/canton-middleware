@@ -19,13 +19,10 @@ import (
 )
 
 // TestIndexer_ScopedToOwnParticipant verifies that the indexer, which reads
-// Participant 1, holds only what a party hosted on P1 is a stakeholder of.
-//
-// A party hosted on P2 owns USDCx and has an open offer to a second P2 party.
-// P1 hosts no stakeholder of either, so its indexer must show neither. The P2
-// party then sends part of its USDCx to a party on P1: the indexer must show
-// that receiver's balance and that one transfer, and still nothing the P2 party
-// owns, although P1 witnesses the sender's change holding being created.
+// Participant 1, shows only what P1's parties are stakeholders of. USDCx held by
+// a P2 party, and its offer to another P2 party, must not appear. After the P2
+// party sends part of it to a P1 party, only that receiver's balance and that
+// one transfer do.
 func TestIndexer_ScopedToOwnParticipant(t *testing.T) {
 	t.Parallel()
 
