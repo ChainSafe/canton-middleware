@@ -70,7 +70,7 @@ func (s *cantonSource) StreamEvents(ctx context.Context, offset string) (<-chan 
 					return
 				}
 				s.metrics.IncEventsDetected(relayer.ChainCanton, EventTypeWithdrawal)
-				outCh <- &relayer.Event{
+				event := &relayer.Event{
 					ID:               withdrawal.EventID,
 					TransactionID:    withdrawal.TransactionID,
 					SourceChain:      relayer.ChainCanton,
@@ -81,6 +81,13 @@ func (s *cantonSource) StreamEvents(ctx context.Context, offset string) (<-chan 
 					Amount:           withdrawal.Amount,
 					Sender:           withdrawal.UserParty,
 					Recipient:        withdrawal.EvmDestination,
+				}
+				// The processor may stop reading (for example on an unrecorded
+				// transfer); exit on cancellation instead of blocking the send.
+				select {
+				case outCh <- event:
+				case <-ctx.Done():
+					return
 				}
 			case <-ctx.Done():
 				return
