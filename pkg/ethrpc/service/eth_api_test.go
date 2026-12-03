@@ -4,6 +4,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -818,6 +819,75 @@ func TestEthAPI_GetLogs(t *testing.T) {
 
 		_, err := ethClient.FilterLogs(context.Background(), geth.FilterQuery{Addresses: []common.Address{contractAddr}})
 		require.NoError(t, err)
+	})
+
+	// go-ethereum's client sends address as an array and topics as arrays of arrays.
+	t.Run("address and topic arrays from go-ethereum's client reach the service", func(t *testing.T) {
+		otherAddr := common.HexToAddress("0x2000000000000000000000000000000000000002")
+		transfer := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+		sender := common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000dead")
+		svc := mocks.NewService(t)
+		svc.EXPECT().GetLogs(mock.Anything, mock.MatchedBy(func(q ethrpc.FilterQuery) bool {
+			return assert.ObjectsAreEqual([]common.Address{contractAddr, otherAddr}, q.Addresses) &&
+				assert.ObjectsAreEqual([][]common.Hash{{transfer}, {sender}, nil}, q.Topics)
+		})).Return([]*types.Log{}, nil)
+		ethClient, _, cleanup := newTestServer(t, svc)
+		defer cleanup()
+
+		_, err := ethClient.FilterLogs(context.Background(), geth.FilterQuery{
+			Addresses: []common.Address{contractAddr, otherAddr},
+			Topics:    [][]common.Hash{{transfer}, {sender}, nil},
+		})
+		require.NoError(t, err)
+	})
+
+	malformed := []struct {
+		name   string
+		filter map[string]any
+	}{
+		{"short address", map[string]any{"address": "0xc1a0"}},
+		{"short topic", map[string]any{"topics": []any{"0xdead"}}},
+		{"five topic positions", map[string]any{"topics": []any{nil, nil, nil, nil, nil}}},
+		{"blockHash with a range", map[string]any{"blockHash": common.Hash{0x01}.Hex(), "fromBlock": "0x1"}},
+	}
+	for _, tc := range malformed {
+		t.Run("malformed filter returns -32602: "+tc.name, func(t *testing.T) {
+			svc := mocks.NewService(t)
+			_, rpcClient, cleanup := newTestServer(t, svc)
+			defer cleanup()
+
+			var logs []*types.Log
+			err := rpcClient.Call(&logs, "eth_getLogs", tc.filter)
+			require.Error(t, err)
+			var rpcErr rpc.Error
+			require.ErrorAs(t, err, &rpcErr)
+			assert.Equal(t, -32602, rpcErr.ErrorCode())
+		})
+	}
+
+	t.Run("empty result is [] on the wire", func(t *testing.T) {
+		svc := mocks.NewService(t)
+		svc.EXPECT().GetLogs(mock.Anything, mock.Anything).Return([]*types.Log{}, nil)
+		_, rpcClient, cleanup := newTestServer(t, svc)
+		defer cleanup()
+
+		var raw json.RawMessage
+		require.NoError(t, rpcClient.Call(&raw, "eth_getLogs", map[string]any{}))
+		assert.JSONEq(t, `[]`, string(raw))
+	})
+
+	t.Run("too many results returns -32005", func(t *testing.T) {
+		svc := mocks.NewService(t)
+		svc.EXPECT().GetLogs(mock.Anything, mock.Anything).Return(nil, ethrpc.ErrTooManyLogs)
+		_, rpcClient, cleanup := newTestServer(t, svc)
+		defer cleanup()
+
+		var logs []*types.Log
+		err := rpcClient.Call(&logs, "eth_getLogs", map[string]any{})
+		var rpcErr rpc.Error
+		require.ErrorAs(t, err, &rpcErr)
+		assert.Equal(t, -32005, rpcErr.ErrorCode())
+		assert.Contains(t, err.Error(), "query returned more than 10000 results")
 	})
 }
 

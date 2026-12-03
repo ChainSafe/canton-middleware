@@ -16,7 +16,7 @@ info:
 
     | Class | Endpoints | Mechanism |
     |---|---|---|
-    | Public | `/health`, `/tokens`, `/eth`, `/registry/...`, `/auth/nonce`, `/.well-known/jwks.json` | None |
+    | Public | `/health`, `/ready`, `/tokens`, `/eth`, `/registry/...`, `/auth/nonce`, `/.well-known/jwks.json` | None |
     | Self-authenticating | `/register`, `/register/prepare-topology` | EIP-191 signature in the body (or the `X-Signature` / `X-Message` headers) |
     | Signed request | Transfer writes under `/api/v2/transfer` | `X-Signature` and `X-Message` headers. The message must end with `:<unix-seconds>` and is accepted for 5 minutes |
     | Bearer JWT | `/profile`, `/api/v2/transfer/{incoming,outgoing,completed}` | RS256 token from `/auth/login` |
@@ -78,6 +78,30 @@ paths:
               schema:
                 type: string
                 const: OK
+  /ready:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: Readiness check
+      description: >-
+        Ready when the database answers a ping and the Canton Ledger API answers
+        `GetLedgerEnd` with the configured credentials.
+      security: []
+      responses:
+        '200':
+          description: Ready.
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: READY
+        '503':
+          description: Not ready. The body names the first failing check; the error is logged.
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: 'NOT_READY: ledger'
   /tokens:
     get:
       tags: [Tokens]
@@ -882,15 +906,19 @@ paths:
           It is omitted for transfers made before the field was introduced.
         - `approve` and `transferFrom` are not supported.
 
-        **Block selectors.** They accept `latest`, `earliest`, `pending`, a hex number or a block hash,
-        except in `eth_getLogs`.
+        **Block selectors.** They accept `latest`, `earliest`, `pending`, a hex number or a block hash.
+        `eth_getLogs` takes `fromBlock` and `toBlock` as a hex number or tag, or a single `blockHash` instead.
+
+        **Log filters.** `eth_getLogs` follows the standard semantics: `address` is one address or an array
+        (any may match); `topics` has up to four positions that must all match, each `null`, one hash or an
+        array of alternatives. Unlike geth, an omitted `fromBlock` covers the whole chain.
 
         **Known limitations.**
 
-        - `eth_getLogs` needs hex `fromBlock` and `toBlock` (no tags), a single `address`, and exact-match
-          topics.
-        - Blocks returned by `eth_getBlockBy*` are synthetic: they have empty transaction lists, zero roots and
-          derived timestamps.
+        - `eth_getLogs` returns at most 10,000 logs. A query matching more is rejected with `-32005`
+          (limit exceeded); narrow the block range or filters.
+        - Blocks returned by `eth_getBlockBy*` are synthetic: they have empty transaction lists, empty-list
+          roots and a timestamp of block number × 12 seconds. Receipts and logs carry the real block and time.
       security: []
       requestBody:
         required: true
