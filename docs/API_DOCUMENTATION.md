@@ -570,5 +570,5 @@ The relayer serves read-only status on its own port, documented in `docs/openapi
 `GET /api/v1/transfers` lists recent transfers in both directions, `GET /api/v1/transfers/{id}` returns one,
 and `GET /api/v1/status` summarises the relayer. A transfer is `pending` while the relayer is applying
 it or retrying, `completed` once it has been applied on the destination chain, and `failed` once retries
-are exhausted. A `failed` transfer stays failed until an operator requeues it (`docs/ARCHITECTURE.md`,
+are exhausted. A `failed` transfer is not retried; an operator requeues it (`docs/ARCHITECTURE.md`,
 Reconciliation). This port is internal; restrict network access to it.
