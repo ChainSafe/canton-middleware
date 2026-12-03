@@ -90,7 +90,7 @@ func TestCantonSource_StreamEvents_ExitsWhenConsumerStopsReading(t *testing.T) {
 	source := engine.NewCantonSource(bridgeClient, "0xtoken", relayer.ChainCanton, engine.NewNopMetrics())
 	eventCh, _ := source.StreamEvents(ctx, "50")
 
-	// The processor returned early and reads nothing more. Cancelling must let the
+	// The processor returned early and reads nothing more. Canceling must let the
 	// source goroutine exit rather than stay blocked on its send. With no reader,
 	// cancellation is the only ready case, so the next receive must see the
 	// channel closed, not a send that was still pending.
