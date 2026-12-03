@@ -187,8 +187,8 @@ func withdrawalContract(cid string, offset int64, status string) *lapiv2.Created
 func TestListPendingWithdrawals(t *testing.T) {
 	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
 		"WithdrawalEvent": {
-			withdrawalContract("pending-cid", 7, "Pending"),
-			withdrawalContract("completed-cid", 8, "Completed"),
+			withdrawalContract("withdrawal-pending", 7, "Pending"),
+			withdrawalContract("withdrawal-completed", 8, "Completed"),
 		},
 	}})
 
@@ -196,7 +196,7 @@ func TestListPendingWithdrawals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPendingWithdrawals() failed: %v", err)
 	}
-	if len(got) != 1 || got[0].ContractID != "pending-cid" || got[0].EventID != "7-0" {
+	if len(got) != 1 || got[0].ContractID != "withdrawal-pending" || got[0].EventID != "7-0" {
 		t.Fatalf("unexpected pending withdrawals: %+v", got)
 	}
 }
