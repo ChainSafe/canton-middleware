@@ -140,8 +140,8 @@ type ParsedEvent struct {
 // event template, so the indexer derives balance deltas from the Holding contracts
 // themselves to keep indexer_balances consistent for USDCx and similar instruments.
 type HoldingChange struct {
-	// Kind is the holding template the event belongs to. Decoders set it on every
-	// event; it is not stored.
+	// Kind is the holding template the event belongs to; the zero value is a
+	// Utility.Registry holding. It is not stored.
 	Kind         HoldingKind
 	ContractID   string
 	IsArchived   bool
