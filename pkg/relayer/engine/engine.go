@@ -27,9 +27,8 @@ import (
 const stuckTransferThreshold = 15 * time.Minute
 
 // completionRetryInterval is how long completeReleasedWithdrawals waits before
-// trying again to complete a withdrawal whose release transaction it could not
-// find or whose completion failed. A random share of half the interval is added
-// so deferred withdrawals do not all come due together.
+// trying again a withdrawal it could not complete. A random share of half the
+// interval is added so deferred withdrawals do not all come due together.
 const completionRetryInterval = time.Hour
 
 // minWithdrawalRetryDelay keeps reconciliation from retrying a Canton→Ethereum
@@ -571,6 +570,9 @@ func (e *Engine) completeReleasedWithdrawals(ctx context.Context) {
 	for _, w := range pending {
 		completed, err := e.completeReleasedWithdrawal(ctx, w)
 		if err != nil {
+			// Every failure backs off, RPC errors included: a rate-limited
+			// provider must not be asked again a minute later.
+			e.deferCompletion(w.ContractID)
 			e.logger.Warn("Failed to complete released withdrawal on Canton",
 				zap.String("contract_id", w.ContractID), zap.Error(err))
 			continue
@@ -622,7 +624,6 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 			return false, fmt.Errorf("find release transaction: %w", err)
 		}
 		if !found {
-			e.deferCompletion(w.ContractID)
 			return false, errors.New("release transaction not found in recent blocks")
 		}
 		evmTxHash = txHash.Hex()
@@ -641,7 +642,6 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		WithdrawalEventCID: w.ContractID,
 		EvmTxHash:          evmTxHash,
 	}); err != nil {
-		e.deferCompletion(w.ContractID)
 		return false, err
 	}
 	delete(e.completionRetryAt, w.ContractID)

@@ -577,6 +577,21 @@ func TestEngine_CompleteReleasedWithdrawals_ReleaseNotFoundIsNotSearchedAgainSoo
 	e.completeReleasedWithdrawals(ctx)
 }
 
+func TestEngine_CompleteReleasedWithdrawals_LookupErrorIsDeferred(t *testing.T) {
+	ctx := context.Background()
+	e, store, cantonClient, ethClient := newCatchUpEngine(t)
+
+	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil).Twice()
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, nil), nil).Once()
+	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil).Once()
+	// The provider rejects the log search; the next run must not repeat it.
+	ethClient.EXPECT().FindWithdrawalTxHash(ctx, mock.Anything, mock.Anything, replayKey(t)).
+		Return(common.Hash{}, false, errors.New("429 too many requests")).Once()
+
+	e.completeReleasedWithdrawals(ctx)
+	e.completeReleasedWithdrawals(ctx)
+}
+
 func TestEngine_CompleteReleasedWithdrawals_FailedCompletionIsDeferred(t *testing.T) {
 	ctx := context.Background()
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
