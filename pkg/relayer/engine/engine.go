@@ -555,10 +555,8 @@ func (e *Engine) runReconciliation(ctx context.Context) error {
 }
 
 // completeReleasedWithdrawals marks WithdrawalEvents complete on Canton once
-// their release has happened on Ethereum. The post-submit hook does this after a
-// first-attempt release; this catches the rest: releases made by a reconciliation
-// retry, releases found already processed, hook failures, and transfers marked
-// failed whose release was mined after all.
+// their release has happened on Ethereum, on every path the post-submit hook
+// misses: retries, releases found already processed, and failures of the hook.
 func (e *Engine) completeReleasedWithdrawals(ctx context.Context) {
 	if e.cantonClient == nil || e.ethClient == nil {
 		return
