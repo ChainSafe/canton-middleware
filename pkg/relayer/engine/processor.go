@@ -14,9 +14,6 @@ import (
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 )
 
-// statusWriteTimeout bounds the status write keepPending makes during shutdown.
-const statusWriteTimeout = 5 * time.Second
-
 // OffsetUpdateFunc is called after successfully processing an event to persist the offset.
 type OffsetUpdateFunc func(ctx context.Context, chainID string, offset string) error
 
@@ -219,6 +216,9 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 
 	return nil
 }
+
+// statusWriteTimeout bounds the status write keepPending makes during shutdown.
+const statusWriteTimeout = 5 * time.Second
 
 // keepPending records why a transfer is still pending, together with the hash of
 // a transaction that was submitted but not confirmed, if any, so that a retry
