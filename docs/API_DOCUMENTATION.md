@@ -434,11 +434,14 @@ zero rather than an error.
 (`pkg/token/erc20.go`), and the write path decodes only `transfer`, so no allowance can ever exist. Zero
 is the true answer, not a stub.
 
-**`totalSupply` reads zero for instruments issued on another participant.** It is computed by summing the
-`Holding` contracts visible to this deployment's issuer party (`pkg/cantonsdk/token/client.go`). For a
-token this deployment issues, that sum is complete. For one issued elsewhere, such as USDCx, the issuer
-party is a stakeholder on nothing, so the sum is zero. That is Canton's privacy model doing its job.
-Please do not file it as a bug.
+**`totalSupply` for an instrument issued on another participant is the issuer's published figure.** For
+a token this deployment issues, supply is computed from the ledger and is complete. For one issued
+elsewhere, such as USDCx, the participant sees only its own users' holdings, so it cannot compute supply;
+that is Canton's privacy model doing its job. With `token_provider.mode: indexer`, the API server
+instead relays the figure the instrument admin publishes through its registry's token-standard metadata
+API (`canton.token.external_tokens`), scaled to the token's configured decimals. The figure is cached for
+a minute and is as recent as the registry's own `totalSupplyAsOf`. `totalSupply` reads zero while no
+figure is available: before the registry has answered once, if it publishes none, or in `canton` mode.
 
 ### 5.4 Authentication
 
@@ -508,9 +511,9 @@ entry: a 403 for a bad signature destroys the prepared transfer exactly as a suc
   accept and withdraw take.
 - **`allowance` is a constant zero** (`pkg/token/erc20.go`). Canton holdings have no allowance, and
   `approve` returns an error. Never gate a transfer on an approval check.
-- **`totalSupply` is zero for instruments issued on another participant.** The participant is not a
-  stakeholder on that issuance, so there is no figure to return. It is correct for instruments this
-  deployment issues.
+- **`totalSupply` for instruments issued on another participant is not computed here.** The participant
+  is not a stakeholder on that issuance, so it relays the figure the issuer's registry publishes
+  (section 5.3). It is computed from the ledger for instruments this deployment issues.
 
 ### 6.4 Caps
 
