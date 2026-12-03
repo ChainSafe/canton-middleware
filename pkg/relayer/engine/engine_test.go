@@ -480,6 +480,11 @@ func pendingWithdrawal() *canton.WithdrawalEvent {
 	}
 }
 
+// withdrawalRow is the relayer's transfer row for pendingWithdrawal.
+func withdrawalRow(status relayer.TransferStatus, releaseTx *string) *relayer.Transfer {
+	return &relayer.Transfer{SourceTxHash: testWithdrawalCID, Status: status, DestinationTxHash: releaseTx}
+}
+
 func replayKey(t *testing.T) [32]byte {
 	t.Helper()
 	key, err := withdrawalReplayKey(testWithdrawalCID)
@@ -496,7 +501,7 @@ func TestEngine_CompleteReleasedWithdrawals_UsesStoredReleaseHash(t *testing.T) 
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
 	store.EXPECT().GetTransfer(ctx, "42-0").
-		Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted, DestinationTxHash: &hash}, nil)
+		Return(withdrawalRow(relayer.TransferStatusCompleted, &hash), nil)
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil)
 	cantonClient.EXPECT().CompleteWithdrawal(ctx, canton.CompleteWithdrawalRequest{
 		WithdrawalEventCID: testWithdrawalCID, EvmTxHash: hash,
@@ -512,7 +517,7 @@ func TestEngine_CompleteReleasedWithdrawals_FindsReleaseHashWhenNotStored(t *tes
 
 	// A release found already processed is recorded without a destination hash.
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, nil), nil)
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil)
 	ethClient.EXPECT().FindWithdrawalTxHash(ctx,
 		common.HexToAddress("0x2222222222222222222222222222222222222222"),
@@ -531,7 +536,7 @@ func TestEngine_CompleteReleasedWithdrawals_SkipsInFlightTransfer(t *testing.T) 
 	e, store, cantonClient, _ := newCatchUpEngine(t)
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusPending}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusPending, nil), nil)
 
 	e.completeReleasedWithdrawals(ctx)
 }
@@ -541,7 +546,7 @@ func TestEngine_CompleteReleasedWithdrawals_SkipsUnreleased(t *testing.T) {
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, nil), nil)
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(false, nil)
 
 	e.completeReleasedWithdrawals(ctx)
@@ -563,13 +568,41 @@ func TestEngine_CompleteReleasedWithdrawals_ReleaseNotFoundIsNotSearchedAgainSoo
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil).Twice()
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted}, nil).Twice()
-	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil).Twice()
-	// The log search runs once; the second run is suppressed by the miss cache.
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, nil), nil).Once()
+	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil).Once()
+	// The second run is deferred: nothing is read or searched again.
 	ethClient.EXPECT().FindWithdrawalTxHash(ctx, mock.Anything, mock.Anything, replayKey(t)).
 		Return(common.Hash{}, false, nil).Once()
 
 	e.completeReleasedWithdrawals(ctx)
+	e.completeReleasedWithdrawals(ctx)
+}
+
+func TestEngine_CompleteReleasedWithdrawals_FailedCompletionIsDeferred(t *testing.T) {
+	ctx := context.Background()
+	e, store, cantonClient, ethClient := newCatchUpEngine(t)
+	hash := testReleaseTx
+
+	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil).Twice()
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, &hash), nil).Once()
+	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil).Once()
+	// The ledger rejects the completion; the next run must not submit it again.
+	cantonClient.EXPECT().CompleteWithdrawal(ctx, mock.Anything).Return(errors.New("ledger rejected")).Once()
+
+	e.completeReleasedWithdrawals(ctx)
+	e.completeReleasedWithdrawals(ctx)
+}
+
+func TestEngine_CompleteReleasedWithdrawals_SkipsRowOfAnotherContract(t *testing.T) {
+	ctx := context.Background()
+	e, store, cantonClient, _ := newCatchUpEngine(t)
+
+	// The row has this event ID but records a different WithdrawalEvent contract.
+	row := withdrawalRow(relayer.TransferStatusCompleted, nil)
+	row.SourceTxHash = "00bb"
+	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(row, nil)
+
 	e.completeReleasedWithdrawals(ctx)
 }
 
@@ -731,18 +764,19 @@ func TestEngine_RunReconciliation_RetryTimeoutRecordsReleaseWithoutCountingFailu
 func TestEngine_CompleteReleasedWithdrawals_RecoversFailedTransferWhoseReleaseMined(t *testing.T) {
 	ctx := context.Background()
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
-	release := testReleaseTx
+	release := common.HexToHash("0xabc")
 
 	// Retries were exhausted while the release sat in the mempool; it mined later.
+	// A failed row keeps no hash, so the release is found from the bridge's logs.
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
-	store.EXPECT().GetTransfer(ctx, "42-0").
-		Return(&relayer.Transfer{Status: relayer.TransferStatusFailed, DestinationTxHash: &release}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusFailed, nil), nil)
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(true, nil)
+	ethClient.EXPECT().FindWithdrawalTxHash(ctx, mock.Anything, mock.Anything, replayKey(t)).Return(release, true, nil)
 	store.EXPECT().UpdateTransferStatus(ctx, "42-0", relayer.TransferStatusCompleted,
-		mock.MatchedBy(func(v *string) bool { return v != nil && *v == release }), (*string)(nil)).
+		mock.MatchedBy(func(v *string) bool { return v != nil && *v == release.Hex() }), (*string)(nil)).
 		Return(nil).Once()
 	cantonClient.EXPECT().CompleteWithdrawal(ctx, canton.CompleteWithdrawalRequest{
-		WithdrawalEventCID: testWithdrawalCID, EvmTxHash: release,
+		WithdrawalEventCID: testWithdrawalCID, EvmTxHash: release.Hex(),
 	}).Return(nil).Once()
 
 	e.completeReleasedWithdrawals(ctx)
@@ -753,7 +787,7 @@ func TestEngine_CompleteReleasedWithdrawals_LeavesFailedTransferWithoutRelease(t
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil)
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusFailed}, nil)
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusFailed, nil), nil)
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(false, nil)
 
 	e.completeReleasedWithdrawals(ctx)
@@ -764,7 +798,7 @@ func TestEngine_CompleteReleasedWithdrawals_WarnsOnceForCompletedWithoutRelease(
 	e, store, cantonClient, ethClient := newCatchUpEngine(t)
 
 	cantonClient.EXPECT().ListPendingWithdrawals(ctx).Return([]*canton.WithdrawalEvent{pendingWithdrawal()}, nil).Twice()
-	store.EXPECT().GetTransfer(ctx, "42-0").Return(&relayer.Transfer{Status: relayer.TransferStatusCompleted}, nil).Twice()
+	store.EXPECT().GetTransfer(ctx, "42-0").Return(withdrawalRow(relayer.TransferStatusCompleted, nil), nil).Twice()
 	ethClient.EXPECT().IsWithdrawalProcessed(ctx, replayKey(t)).Return(false, nil).Twice()
 
 	e.completeReleasedWithdrawals(ctx)

@@ -57,7 +57,6 @@ func encodeCompleteWithdrawalArgs(evmTxHash string) *lapiv2.Record {
 	return &lapiv2.Record{
 		Fields: []*lapiv2.RecordField{
 			{Label: "evmTxHash", Value: values.TextValue(evmTxHash)},
-			{Label: "timestamp", Value: values.TimestampValue(time.Now())},
 		},
 	}
 }

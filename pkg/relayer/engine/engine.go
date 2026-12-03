@@ -26,10 +26,11 @@ import (
 // and eligible for retry during reconciliation.
 const stuckTransferThreshold = 15 * time.Minute
 
-// releaseLookupRetryInterval is how long completeReleasedWithdrawals waits before
-// searching Ethereum logs again for a release it could not find. A random share
-// of half the interval is added so misses do not all expire together.
-const releaseLookupRetryInterval = time.Hour
+// completionRetryInterval is how long completeReleasedWithdrawals waits before
+// trying again to complete a withdrawal whose release transaction it could not
+// find or whose completion failed. A random share of half the interval is added
+// so deferred withdrawals do not all come due together.
+const completionRetryInterval = time.Hour
 
 // minWithdrawalRetryDelay keeps reconciliation from retrying a Canton→Ethereum
 // transfer while its first release may still be waiting for a receipt, which
@@ -113,12 +114,12 @@ type Engine struct {
 	ethDest    Destination
 	cantonDest Destination
 
-	// releaseLookupMisses records, by WithdrawalEvent contract ID, when a release
-	// that could not be found in Ethereum logs may be searched for again.
-	// unreleasedWarned records completed transfers already reported as having no
-	// release on-chain. Only the reconcile goroutine uses either.
-	releaseLookupMisses map[string]time.Time
-	unreleasedWarned    map[string]struct{}
+	// completionRetryAt records, by WithdrawalEvent contract ID, when a withdrawal
+	// whose completion failed may be tried again. unreleasedWarned records
+	// completed transfers already reported as having no release on-chain. Only the
+	// reconcile goroutine uses either.
+	completionRetryAt map[string]time.Time
+	unreleasedWarned  map[string]struct{}
 
 	// cancel stops all internal goroutines; set by Start.
 	cancel context.CancelFunc
@@ -583,11 +584,16 @@ func (e *Engine) completeReleasedWithdrawals(ctx context.Context) {
 }
 
 func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.WithdrawalEvent) (bool, error) {
+	if retryAt, ok := e.completionRetryAt[w.ContractID]; ok && time.Now().Before(retryAt) {
+		return false, nil
+	}
+
 	t, err := e.store.GetTransfer(ctx, w.EventID)
 	if err != nil {
 		return false, fmt.Errorf("get transfer: %w", err)
 	}
-	if t == nil || (t.Status != relayer.TransferStatusCompleted && t.Status != relayer.TransferStatusFailed) {
+	if t == nil || t.SourceTxHash != w.ContractID ||
+		(t.Status != relayer.TransferStatusCompleted && t.Status != relayer.TransferStatusFailed) {
 		// Not released by this relayer, or still being submitted or retried.
 		return false, nil
 	}
@@ -612,23 +618,15 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		evmTxHash = *t.DestinationTxHash
 	}
 	if evmTxHash == "" {
-		if retryAt, ok := e.releaseLookupMisses[w.ContractID]; ok && time.Now().Before(retryAt) {
-			return false, nil
-		}
 		txHash, found, err := e.ethClient.FindWithdrawalTxHash(ctx,
 			common.HexToAddress(e.config.EthTokenContract), common.HexToAddress(w.EvmDestination), key)
 		if err != nil {
 			return false, fmt.Errorf("find release transaction: %w", err)
 		}
 		if !found {
-			if e.releaseLookupMisses == nil {
-				e.releaseLookupMisses = make(map[string]time.Time)
-			}
-			jitter := rand.N(releaseLookupRetryInterval / 2) //nolint:gosec // spreading retries, not security
-			e.releaseLookupMisses[w.ContractID] = time.Now().Add(releaseLookupRetryInterval + jitter)
+			e.deferCompletion(w.ContractID)
 			return false, errors.New("release transaction not found in recent blocks")
 		}
-		delete(e.releaseLookupMisses, w.ContractID)
 		evmTxHash = txHash.Hex()
 	}
 
@@ -645,9 +643,20 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 		WithdrawalEventCID: w.ContractID,
 		EvmTxHash:          evmTxHash,
 	}); err != nil {
+		e.deferCompletion(w.ContractID)
 		return false, err
 	}
+	delete(e.completionRetryAt, w.ContractID)
 	return true, nil
+}
+
+// deferCompletion postpones the next attempt to complete a withdrawal on Canton.
+func (e *Engine) deferCompletion(contractID string) {
+	if e.completionRetryAt == nil {
+		e.completionRetryAt = make(map[string]time.Time)
+	}
+	jitter := rand.N(completionRetryInterval / 2) //nolint:gosec // spreading retries, not security
+	e.completionRetryAt[contractID] = time.Now().Add(completionRetryInterval + jitter)
 }
 
 // maybeRetryTransfer checks whether a pending transfer should be retried or given up on.

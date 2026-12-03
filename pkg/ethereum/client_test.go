@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,11 +200,25 @@ func (f *fakeLogBackend) FilterLogs(_ context.Context, q ethereum.FilterQuery) (
 	f.queried = append(f.queried, [2]uint64{from, to})
 	var out []types.Log
 	for _, l := range f.logs {
-		if l.BlockNumber >= from && l.BlockNumber <= to {
+		if l.BlockNumber >= from && l.BlockNumber <= to && matchesTopics(l, q.Topics) {
 			out = append(out, l)
 		}
 	}
 	return out, nil
+}
+
+// matchesTopics applies an eth_getLogs topic filter: each non-empty position
+// must contain the log's topic at that position.
+func matchesTopics(l types.Log, filter [][]common.Hash) bool {
+	for i, allowed := range filter {
+		if len(allowed) == 0 {
+			continue
+		}
+		if i >= len(l.Topics) || !slices.Contains(allowed, l.Topics[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func withdrawLog(t *testing.T, block uint64, txHash common.Hash, token, recipient common.Address, key [32]byte) types.Log {
@@ -246,7 +261,10 @@ func TestFindWithdrawalFrom_NewestFirstAndStopsOnMatch(t *testing.T) {
 	other := [32]byte{0xcd}
 	release := common.HexToHash("0xbeef")
 
+	// The first log carries the key but pays another recipient: the recipient
+	// filter must exclude it.
 	backend := &fakeLogBackend{logs: []types.Log{
+		withdrawLog(t, 220, common.HexToHash("0x02"), token, common.HexToAddress("0x3333"), key),
 		withdrawLog(t, 150, common.HexToHash("0x01"), token, recipient, other),
 		withdrawLog(t, 120, release, token, recipient, key),
 	}}
