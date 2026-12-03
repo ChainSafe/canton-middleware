@@ -4,11 +4,13 @@ package indexer_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 
 	"github.com/chainsafe/canton-middleware/pkg/indexer"
@@ -54,8 +56,9 @@ func TestIndexer_ScopedToOwnParticipant(t *testing.T) {
 	waitForP2Balance(ctx, t, sys.Canton2, holder, usdcx, "10")
 
 	// The indexer reads one ordered stream, so once it shows this later mint on
-	// P1 it has processed everything P1 received before it.
-	receiver := sys.DSL.RegisterUser(ctx, t, sys.Accounts.User1)
+	// P1 it has processed everything P1 received before it. The receiver is new on
+	// every run, so neither wait can be satisfied by an earlier run's balance.
+	receiver := sys.DSL.RegisterUser(ctx, t, newAccount(t))
 	sys.DSL.MintDEMO(ctx, t, receiver.Party, "1")
 	sys.DSL.WaitForCantonBalance(ctx, t, receiver.Party,
 		sys.Manifest.DemoInstrumentAdmin, sys.Manifest.DemoInstrumentID, "1")
@@ -102,6 +105,20 @@ func TestIndexer_ScopedToOwnParticipant(t *testing.T) {
 		!sameAmount(tr.Amount, "4") ||
 		tr.Kind != indexer.TransferKindOffer || tr.Status != indexer.TransferStatusCompleted {
 		t.Fatalf("holder: unexpected indexed transfer %+v", tr)
+	}
+}
+
+// newAccount returns an account with a freshly generated key.
+func newAccount(t *testing.T) stack.Account {
+	t.Helper()
+
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return stack.Account{
+		Address:    crypto.PubkeyToAddress(key.PublicKey),
+		PrivateKey: hex.EncodeToString(crypto.FromECDSA(key)),
 	}
 }
 
