@@ -632,9 +632,9 @@ func (e *Engine) retryStuckTransfer(ctx context.Context, t *relayer.Transfer, de
 		e.metrics.IncTransferRetries(t.Direction, RetryOutcomeFailed)
 		e.metrics.IncTransactionsSent(dest.GetChainID(), TxStatusFailed)
 		e.logger.Error("Stuck transfer retry failed", zap.String("id", t.ID), zap.Error(err))
-		if destTxHash != "" || errors.Is(err, ethereum.ErrReleaseWouldRevert) {
-			// A release still in the mempool, or one the bridge would reject for now
-			// (paused, limits), is waited for rather than counted as a failed attempt.
+		if destTxHash != "" || errors.Is(err, ethereum.ErrBridgePaused) {
+			// A release still in the mempool, or held back while the bridge is paused,
+			// is waited for rather than counted as a failed attempt.
 			keepPending(ctx, e.store, e.logger, t.ID, destTxHash, err)
 			return
 		}
