@@ -51,6 +51,7 @@ type EthereumBridgeClient interface {
 	WatchDepositEvents(ctx context.Context, fromBlock uint64, handler func(*ethereum.DepositEvent) error) error
 	IsWithdrawalProcessed(ctx context.Context, cantonTxHash [32]byte) (bool, error)
 	IsTransactionPending(ctx context.Context, txHash common.Hash) (bool, error)
+	IsTransactionSuccessful(ctx context.Context, txHash common.Hash) (bool, error)
 	GetLastScannedBlock() uint64
 }
 
@@ -70,6 +71,7 @@ type BridgeStore interface {
 	CreateTransfer(ctx context.Context, transfer *relayer.Transfer) (bool, error)
 	GetTransfer(ctx context.Context, id string) (*relayer.Transfer, error)
 	// UpdateTransferStatus updates status, destination tx hash, and optionally error message.
+	// A completed transfer is final and is left unchanged.
 	UpdateTransferStatus(ctx context.Context, id string, status relayer.TransferStatus, destTxHash *string, errMsg *string) error
 	// IncrementRetryCount atomically increments the retry_count for a transfer.
 	IncrementRetryCount(ctx context.Context, id string) error
@@ -532,6 +534,18 @@ func (e *Engine) runReconciliation(ctx context.Context) error {
 
 // maybeRetryTransfer checks whether a pending transfer should be retried or given up on.
 func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, dest Destination, maxRetries int, retryDelay time.Duration) {
+	// The pending list can be minutes old: an earlier retry in this run may have
+	// waited for a receipt. Act on the transfer's current state.
+	current, err := e.store.GetTransfer(ctx, t.ID)
+	if err != nil {
+		e.logger.Warn("Failed to reload transfer before retry", zap.String("id", t.ID), zap.Error(err))
+		return
+	}
+	if current == nil || current.Status != relayer.TransferStatusPending {
+		return
+	}
+	t = current
+
 	if maxRetries > 0 && t.RetryCount >= maxRetries {
 		e.logger.Warn("Transfer exceeded max retries, marking as failed",
 			zap.String("id", t.ID),
@@ -591,13 +605,10 @@ func (e *Engine) retryStuckTransfer(ctx context.Context, t *relayer.Transfer, de
 		e.metrics.IncTransferRetries(t.Direction, RetryOutcomeFailed)
 		e.metrics.IncTransactionsSent(dest.GetChainID(), TxStatusFailed)
 		e.logger.Error("Stuck transfer retry failed", zap.String("id", t.ID), zap.Error(err))
-		if destTxHash != "" {
-			// Submitted but not yet mined: record it so the next retry waits for it
-			// instead of sending another. Waiting is not a failed attempt.
-			errMsg := err.Error()
-			if updateErr := e.store.UpdateTransferStatus(ctx, t.ID, relayer.TransferStatusPending, &destTxHash, &errMsg); updateErr != nil {
-				e.logger.Warn("Failed to record pending release", zap.String("id", t.ID), zap.Error(updateErr))
-			}
+		if destTxHash != "" || errors.Is(err, ethereum.ErrReleaseWouldRevert) {
+			// A release still in the mempool, or one the bridge would reject for now
+			// (paused, limits), is waited for rather than counted as a failed attempt.
+			keepPending(ctx, e.store, e.logger, t.ID, destTxHash, err)
 			return
 		}
 		if incrErr := e.store.IncrementRetryCount(ctx, t.ID); incrErr != nil {
@@ -613,9 +624,8 @@ func (e *Engine) retryStuckTransfer(ctx context.Context, t *relayer.Transfer, de
 	if !skipped {
 		txHashPtr = &destTxHash
 		e.metrics.IncTransactionsSent(dest.GetChainID(), TxStatusSuccess)
-	} else if t.DestinationTxHash != nil && *t.DestinationTxHash != "" {
-		// Already processed on the destination by the release recorded earlier.
-		txHashPtr = t.DestinationTxHash
+	} else {
+		txHashPtr = e.confirmedReleaseHash(ctx, t)
 	}
 	if updateErr := e.store.UpdateTransferStatus(ctx, t.ID, relayer.TransferStatusCompleted, txHashPtr, nil); updateErr != nil {
 		e.logger.Warn("Failed to mark retried transfer as completed", zap.String("id", t.ID), zap.Error(updateErr))
@@ -624,25 +634,56 @@ func (e *Engine) retryStuckTransfer(ctx context.Context, t *relayer.Transfer, de
 	}
 }
 
-// releaseStillPending reports whether t's last Canton→Ethereum release is still
-// waiting in the mempool, in which case a retry must not send another.
-func (e *Engine) releaseStillPending(ctx context.Context, t *relayer.Transfer) bool {
+// recordedRelease returns the hash of the last release broadcast for a
+// Canton→Ethereum transfer, if one is recorded.
+func (e *Engine) recordedRelease(t *relayer.Transfer) (common.Hash, bool) {
 	if t.Direction != relayer.DirectionCantonToEthereum || t.DestinationTxHash == nil ||
 		*t.DestinationTxHash == "" || e.ethClient == nil {
+		return common.Hash{}, false
+	}
+	return common.HexToHash(*t.DestinationTxHash), true
+}
+
+// releaseStillPending reports whether t's recorded release is still waiting in
+// the mempool, in which case a retry must not send another.
+func (e *Engine) releaseStillPending(ctx context.Context, t *relayer.Transfer) bool {
+	hash, ok := e.recordedRelease(t)
+	if !ok {
 		return false
 	}
 
-	pending, err := e.ethClient.IsTransactionPending(ctx, common.HexToHash(*t.DestinationTxHash))
+	pending, err := e.ethClient.IsTransactionPending(ctx, hash)
 	if err != nil {
 		e.logger.Warn("Failed to check pending release; retrying next run",
-			zap.String("id", t.ID), zap.String("release_tx", *t.DestinationTxHash), zap.Error(err))
+			zap.String("id", t.ID), zap.Stringer("release_tx", hash), zap.Error(err))
 		return true
 	}
 	if pending {
 		e.logger.Warn("Release still pending in mempool; not resending",
-			zap.String("id", t.ID), zap.String("release_tx", *t.DestinationTxHash))
+			zap.String("id", t.ID), zap.Stringer("release_tx", hash))
 	}
 	return pending
+}
+
+// confirmedReleaseHash returns t's recorded release hash if that transaction
+// released the withdrawal, and nil otherwise. The recorded hash is only the
+// last broadcast; an earlier one may be the transaction that was mined.
+func (e *Engine) confirmedReleaseHash(ctx context.Context, t *relayer.Transfer) *string {
+	hash, ok := e.recordedRelease(t)
+	if !ok {
+		return nil
+	}
+
+	succeeded, err := e.ethClient.IsTransactionSuccessful(ctx, hash)
+	if err != nil {
+		e.logger.Warn("Failed to confirm recorded release",
+			zap.String("id", t.ID), zap.Stringer("release_tx", hash), zap.Error(err))
+		return nil
+	}
+	if !succeeded {
+		return nil
+	}
+	return t.DestinationTxHash
 }
 
 // readinessLoop polls both chains until the engine has caught up.
