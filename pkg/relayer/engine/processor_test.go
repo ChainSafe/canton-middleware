@@ -221,7 +221,10 @@ func TestProcessor_Start_StopsWhenTransferNotRecorded(t *testing.T) {
 
 	source.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()
 	destination.EXPECT().GetChainID().Return(relayer.ChainCanton).Maybe()
-	source.EXPECT().StreamEvents(mock.Anything, "6").Return((<-chan *relayer.Event)(eventCh), (<-chan error)(errCh)).Once()
+	var sourceCtx context.Context
+	source.EXPECT().StreamEvents(mock.Anything, "6").
+		Run(func(ctx context.Context, _ string) { sourceCtx = ctx }).
+		Return((<-chan *relayer.Event)(eventCh), (<-chan error)(errCh)).Once()
 	store.EXPECT().CreateTransfer(mock.Anything, mock.AnythingOfType("*relayer.Transfer")).Return(false, errors.New("db down")).Once()
 
 	var persisted bool
@@ -237,5 +240,8 @@ func TestProcessor_Start_StopsWhenTransferNotRecorded(t *testing.T) {
 	}
 	if persisted {
 		t.Fatalf("offset must not advance past an unrecorded transfer")
+	}
+	if sourceCtx.Err() == nil {
+		t.Fatalf("the source must be canceled when the processor stops early")
 	}
 }
