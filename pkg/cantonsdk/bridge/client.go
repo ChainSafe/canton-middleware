@@ -149,8 +149,11 @@ func (c *Client) GetDepositState(ctx context.Context, evmTxHash string) (*Deposi
 	}
 
 	pending, err := c.findDepositContract(ctx, end, "PendingDeposit", evmTxHash)
-	if err != nil || pending == nil {
-		return state, err
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil {
+		return state, nil
 	}
 	fields := values.RecordToMap(pending.CreateArguments)
 	m, err := c.identity.GetFingerprintMapping(ctx, values.Text(fields["fingerprint"]))
