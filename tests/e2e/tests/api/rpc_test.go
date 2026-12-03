@@ -497,7 +497,7 @@ func packERC20(t *testing.T, method string, args ...any) []byte {
 }
 
 // signERC20Call signs a zero-value, zero-fee type-2 transaction to tokenAddr
-// from account, as MetaMask does for the facade.
+// from account, the transaction shape a wallet sends to the facade.
 func signERC20Call(
 	ctx context.Context, t *testing.T, client *ethclient.Client, account stack.Account, tokenAddr common.Address, data []byte,
 ) *gethtypes.Transaction {
@@ -547,7 +547,8 @@ func TestRPC_SendRawTransaction_Transfer(t *testing.T) {
 	sys.DSL.MintDEMO(ctx, t, senderReg.Party, "50")
 	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.DEMO, sender.Address, "50")
 
-	amount := new(big.Int).Mul(big.NewInt(10), big.NewInt(1e18)) // 10 DEMO, 18 decimals
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(sys.Tokens.DEMO.Decimals)), nil)
+	amount := new(big.Int).Mul(big.NewInt(10), unit) // 10 DEMO in base units
 	data := packERC20(t, "transfer", recipient.Address, amount)
 	tx := signERC20Call(ctx, t, client, sender, demo, data)
 
@@ -630,6 +631,10 @@ func TestRPC_SendRawTransaction_RejectsApproveAndTransferFrom(t *testing.T) {
 		var rpcErr rpc.Error
 		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32602 {
 			t.Fatalf("%s: expected invalid-params error (-32602), got %v", name, err)
+		}
+		// The code alone would also match a bad selector or encoding.
+		if want := "unsupported method: " + name; !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: expected %q, got %v", name, want, err)
 		}
 	}
 }
