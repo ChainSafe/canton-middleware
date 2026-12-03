@@ -20,13 +20,20 @@ type fakeLedger struct {
 	ledger.Ledger
 	end       int64
 	contracts map[string][]*lapiv2.CreatedEvent
+
+	endCalls       int
+	queriedOffsets []int64
 }
 
-func (f *fakeLedger) GetLedgerEnd(context.Context) (int64, error) { return f.end, nil }
+func (f *fakeLedger) GetLedgerEnd(context.Context) (int64, error) {
+	f.endCalls++
+	return f.end, nil
+}
 
 func (f *fakeLedger) GetActiveContractsByTemplate(
-	_ context.Context, _ int64, _ []string, tid *lapiv2.Identifier,
+	_ context.Context, offset int64, _ []string, tid *lapiv2.Identifier,
 ) ([]*lapiv2.CreatedEvent, error) {
+	f.queriedOffsets = append(f.queriedOffsets, offset)
 	return f.contracts[tid.EntityName], nil
 }
 
@@ -63,25 +70,18 @@ func newTestClient(l *fakeLedger) *Client {
 	}
 }
 
-func TestIsDepositProcessed_OnlyReceiptCounts(t *testing.T) {
-	ctx := context.Background()
+func TestGetDepositState_ReceiptMeansMinted(t *testing.T) {
 	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
-		"PendingDeposit": {depositContract("pending-cid", "0xaaa")},
 		"DepositReceipt": {depositContract("receipt-cid", "0xbbb")},
 	}})
 
-	minted, err := c.IsDepositProcessed(ctx, "0xaaa")
-	if err != nil || minted {
-		t.Fatalf("a PendingDeposit alone must not count as processed: minted=%v err=%v", minted, err)
-	}
-	minted, err = c.IsDepositProcessed(ctx, "0xbbb")
-	if err != nil || !minted {
-		t.Fatalf("a DepositReceipt must count as processed: minted=%v err=%v", minted, err)
+	state, err := c.GetDepositState(context.Background(), "0xbbb")
+	if err != nil || !state.Minted || state.Pending != nil {
+		t.Fatalf("expected minted with no pending deposit, got %+v (err %v)", state, err)
 	}
 }
 
-func TestGetPendingDeposit(t *testing.T) {
-	ctx := context.Background()
+func TestGetDepositState_PendingDepositIsNotMinted(t *testing.T) {
 	c := newTestClient(&fakeLedger{end: 10, contracts: map[string][]*lapiv2.CreatedEvent{
 		"PendingDeposit": {
 			depositContract("other-cid", "0xother"),
@@ -89,31 +89,48 @@ func TestGetPendingDeposit(t *testing.T) {
 		},
 	}})
 
-	got, err := c.GetPendingDeposit(ctx, "0xaaa")
+	state, err := c.GetDepositState(context.Background(), "0xaaa")
 	if err != nil {
-		t.Fatalf("GetPendingDeposit() failed: %v", err)
+		t.Fatalf("GetDepositState() failed: %v", err)
 	}
-	if got == nil || got.ContractID != "pending-cid" || got.MappingCID != "mapping-cid" || got.Fingerprint != "fp-1" {
-		t.Fatalf("unexpected pending deposit: %+v", got)
+	if state.Minted {
+		t.Fatal("a PendingDeposit alone must not count as minted")
 	}
-
-	got, err = c.GetPendingDeposit(ctx, "0xmissing")
-	if err != nil || got != nil {
-		t.Fatalf("expected nil for unknown tx hash, got %+v (err %v)", got, err)
-	}
-}
-
-func TestFindDepositContract_EmptyLedger(t *testing.T) {
-	c := newTestClient(&fakeLedger{end: 0})
-	got, err := c.GetPendingDeposit(context.Background(), "0xaaa")
-	if err != nil || got != nil {
-		t.Fatalf("expected nil on an empty ledger, got %+v (err %v)", got, err)
+	p := state.Pending
+	if p == nil || p.ContractID != "pending-cid" || p.MappingCID != "mapping-cid" || p.Fingerprint != "fp-1" {
+		t.Fatalf("unexpected pending deposit: %+v", p)
 	}
 }
 
-func TestFindDepositContract_RequiresTxHash(t *testing.T) {
-	c := newTestClient(&fakeLedger{end: 10})
-	if _, err := c.IsDepositProcessed(context.Background(), ""); err == nil {
+func TestGetDepositState_ReadsOneLedgerOffset(t *testing.T) {
+	l := &fakeLedger{end: 10}
+	c := newTestClient(l)
+
+	state, err := c.GetDepositState(context.Background(), "0xmissing")
+	if err != nil || state.Minted || state.Pending != nil {
+		t.Fatalf("expected an empty state, got %+v (err %v)", state, err)
+	}
+	// Reading both templates at one offset is what prevents a concurrent mint from
+	// being seen as neither pending nor minted.
+	if l.endCalls != 1 {
+		t.Fatalf("expected one ledger-end read, got %d", l.endCalls)
+	}
+	for _, off := range l.queriedOffsets {
+		if off != 10 {
+			t.Fatalf("expected every query at offset 10, got %v", l.queriedOffsets)
+		}
+	}
+}
+
+func TestGetDepositState_EmptyLedger(t *testing.T) {
+	state, err := newTestClient(&fakeLedger{end: 0}).GetDepositState(context.Background(), "0xaaa")
+	if err != nil || state.Minted || state.Pending != nil {
+		t.Fatalf("expected an empty state on an empty ledger, got %+v (err %v)", state, err)
+	}
+}
+
+func TestGetDepositState_RequiresTxHash(t *testing.T) {
+	if _, err := newTestClient(&fakeLedger{end: 10}).GetDepositState(context.Background(), ""); err == nil {
 		t.Fatal("expected an error for an empty tx hash")
 	}
 }
