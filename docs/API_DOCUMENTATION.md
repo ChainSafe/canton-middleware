@@ -549,8 +549,7 @@ contract's `minTransferAmount`, above its `maxTransferAmount`, or made while the
 on Ethereum and never reaches the relayer.
 
 Canton holds 10 decimal places and PROMPT has 18, so deposit an amount with at most 10 decimals: a
-multiple of 10^8 base units. The relayer mints the amount truncated to 10 decimals; a finer remainder is
-not minted and stays in the bridge contract.
+multiple of 10^8 base units.
 
 > **Check the fingerprint before depositing.** The contract rejects only a zero `cantonRecipient`. Tokens
 > deposited to a fingerprint that isn't registered, or is mistyped, are locked in the bridge. The relayer
