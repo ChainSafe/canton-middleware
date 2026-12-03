@@ -13,8 +13,12 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"go.uber.org/zap"
+
+	"github.com/chainsafe/canton-middleware/pkg/ethereum/contracts"
 )
 
 func TestChunkRange(t *testing.T) {
@@ -157,6 +161,55 @@ func TestWaitForSuccess_RevertIsNotPending(t *testing.T) {
 	var pending *PendingReleaseError
 	if err := waitForSuccess(context.Background(), backend, tx, time.Second); errors.As(err, &pending) {
 		t.Fatalf("a reverted release must not be reported as pending: %v", err)
+	}
+}
+
+// fakePauseBackend answers the bridge's paused() call. Other ContractBackend
+// methods panic through the nil embedded interface.
+type fakePauseBackend struct {
+	bind.ContractBackend
+	paused bool
+	err    error
+}
+
+func (f fakePauseBackend) CallContract(context.Context, ethereum.CallMsg, *big.Int) ([]byte, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]byte, 32)
+	if f.paused {
+		out[31] = 1
+	}
+	return out, nil
+}
+
+func TestRevertError(t *testing.T) {
+	cause := errors.New("execution reverted")
+	tests := []struct {
+		name       string
+		backend    fakePauseBackend
+		wantPaused bool
+	}{
+		{name: "paused bridge", backend: fakePauseBackend{paused: true}, wantPaused: true},
+		{name: "other revert", backend: fakePauseBackend{}},
+		{name: "pause state unknown", backend: fakePauseBackend{err: errors.New("rpc down")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bridge, err := contracts.NewCantonBridge(common.Address{}, tt.backend)
+			if err != nil {
+				t.Fatalf("bind bridge: %v", err)
+			}
+			c := &Client{bridge: bridge, metrics: NewNopMetrics(), logger: zap.NewNop()}
+
+			got := c.revertError(context.Background(), cause)
+			if !errors.Is(got, cause) {
+				t.Fatalf("revertError() = %v, want it to wrap the cause", got)
+			}
+			if errors.Is(got, ErrBridgePaused) != tt.wantPaused || errors.Is(got, ErrReleaseWouldRevert) == tt.wantPaused {
+				t.Fatalf("revertError() = %v, want paused=%v", got, tt.wantPaused)
+			}
+		})
 	}
 }
 
