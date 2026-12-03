@@ -282,6 +282,21 @@ func (c *CantonShim) ProcessWithdrawal(ctx context.Context, withdrawalRequestCID
 	return c.bridgeClient.ProcessWithdrawal(ctx, withdrawalRequestCID)
 }
 
+// IsWithdrawalPending reports whether the WithdrawalEvent with the given
+// contract ID is still active with status Pending.
+func (c *CantonShim) IsWithdrawalPending(ctx context.Context, withdrawalEventCID string) (bool, error) {
+	pending, err := c.bridgeClient.ListPendingWithdrawals(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, w := range pending {
+		if w.ContractID == withdrawalEventCID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // TransferToken finds a CIP56TransferFactory and a suitable CIP56Holding for
 // senderParty, then exercises TransferFactory_Transfer to move amount of
 // tokenSymbol to recipientParty on the P1 ledger.
