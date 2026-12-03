@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -850,7 +849,7 @@ func TestEngine_RunReconciliation_WouldRevertIsWaitedForNotCounted(t *testing.T)
 	dest := relayermocks.NewDestination(t)
 	dest.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()
 	dest.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).
-		Return("", false, fmt.Errorf("withdraw from canton on EVM: %w", ethereum.ErrReleaseWouldRevert)).Once()
+		Return("", false, ethereum.ErrReleaseWouldRevert).Once()
 
 	engine := newReconciliationEngine(cfg, store)
 	engine.ethDest = dest
