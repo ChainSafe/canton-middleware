@@ -650,6 +650,21 @@ func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.Withd
 	return true, nil
 }
 
+// warnCompletedWithoutRelease reports, once per withdrawal, a transfer recorded
+// as completed whose release is not set on the bridge contract: the tokens were
+// burned on Canton but not released on Ethereum.
+func (e *Engine) warnCompletedWithoutRelease(w *canton.WithdrawalEvent) {
+	if _, done := e.unreleasedWarned[w.ContractID]; done {
+		return
+	}
+	if e.unreleasedWarned == nil {
+		e.unreleasedWarned = make(map[string]struct{})
+	}
+	e.unreleasedWarned[w.ContractID] = struct{}{}
+	e.logger.Warn("Withdrawal recorded as completed but not released on Ethereum; needs manual review",
+		zap.String("id", w.EventID), zap.String("contract_id", w.ContractID))
+}
+
 // deferCompletion postpones the next attempt to complete a withdrawal on Canton.
 func (e *Engine) deferCompletion(contractID string) {
 	if e.completionRetryAt == nil {
@@ -696,21 +711,6 @@ func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, de
 	}
 
 	e.retryStuckTransfer(ctx, t, dest)
-}
-
-// warnCompletedWithoutRelease reports, once per withdrawal, a transfer recorded
-// as completed whose release is not set on the bridge contract: the tokens were
-// burned on Canton but not released on Ethereum.
-func (e *Engine) warnCompletedWithoutRelease(w *canton.WithdrawalEvent) {
-	if _, done := e.unreleasedWarned[w.ContractID]; done {
-		return
-	}
-	if e.unreleasedWarned == nil {
-		e.unreleasedWarned = make(map[string]struct{})
-	}
-	e.unreleasedWarned[w.ContractID] = struct{}{}
-	e.logger.Warn("Withdrawal recorded as completed but not released on Ethereum; needs manual review",
-		zap.String("id", w.EventID), zap.String("contract_id", w.ContractID))
 }
 
 // completeIfMinted handles a deposit that exhausted its retries although its last
