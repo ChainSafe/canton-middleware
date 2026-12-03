@@ -822,7 +822,7 @@ func TestEngine_RunReconciliation_RunsWithdrawalCatchUp(t *testing.T) {
 	}
 }
 
-func TestEngine_RunReconciliation_WouldRevertIsWaitedForNotCounted(t *testing.T) {
+func TestEngine_RunReconciliation_PausedBridgeIsWaitedForNotCounted(t *testing.T) {
 	ctx := context.Background()
 	cfg := &relayer.Config{MaxRetries: 5, RetryDelay: time.Second}
 	transfer := &relayer.Transfer{
@@ -832,8 +832,8 @@ func TestEngine_RunReconciliation_WouldRevertIsWaitedForNotCounted(t *testing.T)
 		CreatedAt: time.Now().Add(-time.Hour),
 	}
 
-	// Nothing was sent (for example the bridge is paused): the transfer stays
-	// pending with no hash, and IncrementRetryCount is not called.
+	// Nothing was sent while the bridge is paused: the transfer stays pending
+	// with no hash, and IncrementRetryCount is not called.
 	store := relayermocks.NewBridgeStore(t)
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
 	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
@@ -843,8 +843,39 @@ func TestEngine_RunReconciliation_WouldRevertIsWaitedForNotCounted(t *testing.T)
 		"t1",
 		relayer.TransferStatusPending,
 		(*string)(nil),
-		mock.MatchedBy(func(v *string) bool { return v != nil && strings.Contains(*v, "would revert") }),
+		mock.MatchedBy(func(v *string) bool { return v != nil && strings.Contains(*v, "bridge paused") }),
 	).Return(nil).Once()
+
+	dest := relayermocks.NewDestination(t)
+	dest.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()
+	dest.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).
+		Return("", false, ethereum.ErrBridgePaused).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.ethDest = dest
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
+func TestEngine_RunReconciliation_WouldRevertCountsTowardsMaxRetries(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 5, RetryDelay: time.Second}
+	transfer := &relayer.Transfer{
+		ID:        "t1",
+		Direction: relayer.DirectionCantonToEthereum,
+		UpdatedAt: time.Now().Add(-minWithdrawalRetryDelay - time.Second),
+		CreatedAt: time.Now().Add(-time.Hour),
+	}
+
+	// A revert that is not a pause (unsupported token, amount limits) will not
+	// pass on a retry, so it uses up the retry budget and ends as failed.
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{transfer}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{}, nil).Once()
+	expectReload(store, transfer)
+	store.EXPECT().IncrementRetryCount(ctx, "t1").Return(nil).Once()
 
 	dest := relayermocks.NewDestination(t)
 	dest.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()

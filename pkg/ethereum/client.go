@@ -40,9 +40,13 @@ func (e *PendingReleaseError) Error() string {
 
 func (e *PendingReleaseError) Unwrap() error { return e.Err }
 
-// ErrReleaseWouldRevert reports that the bridge contract would currently reject
-// a release (for example while paused), so it was not sent.
+// ErrReleaseWouldRevert reports that the bridge contract would reject a release,
+// so it was not sent.
 var ErrReleaseWouldRevert = errors.New("release would revert")
+
+// ErrBridgePaused reports that a release was not sent because the bridge
+// contract is paused.
+var ErrBridgePaused = errors.New("bridge paused")
 
 // executionRevertedCode is the JSON-RPC error code nodes return for a revert.
 const executionRevertedCode = 3
@@ -543,12 +547,24 @@ func (c *Client) simulateWithdrawal(
 	_, err = c.client.EstimateGas(ctx, geth.CallMsg{From: c.address, To: &c.bridgeAddress, Data: data})
 	c.observeRPC("simulate_withdrawal", start, err)
 	if isExecutionRevert(err) {
-		return fmt.Errorf("%w: %w", ErrReleaseWouldRevert, err)
+		return c.revertError(ctx, err)
 	}
 	if err != nil {
 		return fmt.Errorf("simulate withdrawal: %w", err)
 	}
 	return nil
+}
+
+// revertError names why a simulated release reverted. A pause is temporary; any
+// other revert is not expected to pass on a retry.
+func (c *Client) revertError(ctx context.Context, cause error) error {
+	start := time.Now()
+	paused, err := c.bridge.Paused(&bind.CallOpts{Context: ctx})
+	c.observeRPC("bridge_paused", start, err)
+	if err == nil && paused {
+		return fmt.Errorf("%w: %w", ErrBridgePaused, cause)
+	}
+	return fmt.Errorf("%w: %w", ErrReleaseWouldRevert, cause)
 }
 
 // isExecutionRevert reports whether err is a contract revert, as opposed to a
