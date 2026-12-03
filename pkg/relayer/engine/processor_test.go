@@ -203,7 +203,7 @@ func TestProcessor_Start_SubmitErrorKeepsTransferPending(t *testing.T) {
 	store.EXPECT().CreateTransfer(ctx, mock.AnythingOfType("*relayer.Transfer")).Return(true, nil).Once()
 	destination.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).Return("", false, errors.New("submit failed")).Once()
 	store.EXPECT().UpdateTransferStatus(
-		ctx,
+		mock.Anything,
 		"event-4",
 		relayer.TransferStatusPending,
 		(*string)(nil),

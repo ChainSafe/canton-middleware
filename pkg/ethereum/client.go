@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"go.uber.org/zap"
 )
 
@@ -37,6 +39,13 @@ func (e *PendingReleaseError) Error() string {
 }
 
 func (e *PendingReleaseError) Unwrap() error { return e.Err }
+
+// ErrReleaseWouldRevert reports that the bridge contract would currently reject
+// a release (for example while paused), so it was not sent.
+var ErrReleaseWouldRevert = errors.New("release would revert")
+
+// executionRevertedCode is the JSON-RPC error code nodes return for a revert.
+const executionRevertedCode = 3
 
 // Client represents an Ethereum client
 type Client struct {
@@ -400,6 +409,10 @@ func (c *Client) WithdrawFromCanton(
 		zap.String("amount", amount.String()),
 		zap.Uint64("nonce", nonce.Uint64()))
 
+	if err := c.simulateWithdrawal(ctx, token, recipient, amount, nonce, cantonTxHash); err != nil {
+		return common.Hash{}, err
+	}
+
 	auth, err := c.GetTransactor(ctx)
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("failed to create transactor: %w", err)
@@ -430,6 +443,50 @@ func (c *Client) WithdrawFromCanton(
 	return tx.Hash(), nil
 }
 
+// simulateWithdrawal dry-runs the release. The gas limit is fixed, so nothing
+// else estimates the call, and a release that reverts would be mined and paid for.
+func (c *Client) simulateWithdrawal(
+	ctx context.Context,
+	token common.Address,
+	recipient common.Address,
+	amount *big.Int,
+	nonce *big.Int,
+	cantonTxHash [32]byte,
+) error {
+	bridgeABI, err := contracts.CantonBridgeMetaData.GetAbi()
+	if err != nil {
+		return fmt.Errorf("load bridge ABI: %w", err)
+	}
+	data, err := bridgeABI.Pack("withdrawFromCanton", token, recipient, amount, nonce, cantonTxHash)
+	if err != nil {
+		return fmt.Errorf("encode withdrawal call: %w", err)
+	}
+
+	start := time.Now()
+	_, err = c.client.EstimateGas(ctx, geth.CallMsg{From: c.address, To: &c.bridgeAddress, Data: data})
+	c.observeRPC("simulate_withdrawal", start, err)
+	if isExecutionRevert(err) {
+		return fmt.Errorf("%w: %w", ErrReleaseWouldRevert, err)
+	}
+	if err != nil {
+		return fmt.Errorf("simulate withdrawal: %w", err)
+	}
+	return nil
+}
+
+// isExecutionRevert reports whether err is a contract revert, as opposed to a
+// transport or node failure.
+func isExecutionRevert(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr rpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == executionRevertedCode {
+		return true
+	}
+	return strings.Contains(err.Error(), "execution reverted")
+}
+
 // waitForSuccess waits up to timeout for tx to be mined and returns an error
 // unless its receipt reports success.
 func waitForSuccess(ctx context.Context, backend bind.DeployBackend, tx *types.Transaction, timeout time.Duration) error {
@@ -456,6 +513,20 @@ func (c *Client) IsTransactionPending(ctx context.Context, txHash common.Hash) (
 		return false, nil
 	}
 	return pending, err
+}
+
+// IsTransactionSuccessful reports whether txHash was mined and did not revert.
+func (c *Client) IsTransactionSuccessful(ctx context.Context, txHash common.Hash) (bool, error) {
+	start := time.Now()
+	receipt, err := c.client.TransactionReceipt(ctx, txHash)
+	c.observeRPC("transaction_receipt", start, err)
+	if errors.Is(err, geth.NotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return receipt.Status == types.ReceiptStatusSuccessful, nil
 }
 
 // IsWithdrawalProcessed checks if a Canton withdrawal has already been processed on EVM
