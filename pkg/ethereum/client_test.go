@@ -5,6 +5,7 @@ package ethereum
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"reflect"
 	"strings"
@@ -276,5 +277,35 @@ func TestFindWithdrawalFrom_NotFound(t *testing.T) {
 	}
 	if len(backend.queried) != 3 {
 		t.Fatalf("expected all 3 chunks searched, got %v", backend.queried)
+	}
+}
+
+type fakeRPCError struct {
+	code int
+	msg  string
+}
+
+func (e fakeRPCError) Error() string  { return e.msg }
+func (e fakeRPCError) ErrorCode() int { return e.code }
+
+func TestIsExecutionRevert(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "revert by code", err: fakeRPCError{code: executionRevertedCode, msg: "Pausable: paused"}, want: true},
+		{name: "revert by message", err: errors.New("execution reverted: Amount exceeds maximum"), want: true},
+		{name: "wrapped revert", err: fmt.Errorf("estimate gas: %w", fakeRPCError{code: executionRevertedCode, msg: "paused"}), want: true},
+		{name: "other rpc error", err: fakeRPCError{code: -32000, msg: "header not found"}, want: false},
+		{name: "transport error", err: context.DeadlineExceeded, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isExecutionRevert(tt.err); got != tt.want {
+				t.Fatalf("isExecutionRevert(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
