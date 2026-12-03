@@ -543,10 +543,14 @@ that party's namespace fingerprint instead: 34 bytes (`1220…`), which doesn't 
 2. Call `depositToCanton(token, amount, cantonRecipient)` on the bridge contract, with the PROMPT token
    address, the amount in the token's base units, and the fingerprint as `cantonRecipient`.
 
-The relayer sees the `DepositToCanton` event and mints the same amount to the user's party on Canton. The
+The relayer sees the `DepositToCanton` event and mints the amount to the user's party on Canton. The
 balance then appears in `balanceOf` on `/eth` and in the REST balance endpoints. A deposit below the
 contract's `minTransferAmount`, above its `maxTransferAmount`, or made while the bridge is paused reverts
 on Ethereum and never reaches the relayer.
+
+Canton holds 10 decimal places and PROMPT has 18, so deposit an amount with at most 10 decimals: a
+multiple of 10^8 base units. The relayer mints the amount truncated to 10 decimals; a finer remainder is
+not minted and stays in the bridge contract.
 
 > **Check the fingerprint before depositing.** The contract rejects only a zero `cantonRecipient`. Tokens
 > deposited to a fingerprint that isn't registered, or is mistyped, are locked in the bridge. The relayer
@@ -567,5 +571,5 @@ The relayer serves read-only status on its own port, documented in `docs/openapi
 `GET /api/v1/transfers` lists recent transfers in both directions, `GET /api/v1/transfers/{id}` returns one,
 and `GET /api/v1/status` summarises the relayer. A transfer is `pending` while the relayer is applying
 it or retrying, `completed` once it has been applied on the destination chain, and `failed` once retries
-are exhausted. This port is internal; restrict
-network access to it.
+are exhausted. A `failed` transfer stays failed until an operator requeues it (`docs/ARCHITECTURE.md`,
+Reconciliation). This port is internal; restrict network access to it.

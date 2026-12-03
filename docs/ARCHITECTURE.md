@@ -489,6 +489,19 @@ Two distinct mechanisms share this name.
 directions from the bridge store, and retries ones that have become stuck. Duration and per-run outcome are
 exported as Prometheus metrics (`reconciliation_duration_seconds`, `reconciliation_runs_total`).
 
+A transfer that fails `bridge.max_retries` retries is marked `failed` and is not retried again. Alert on
+`relayer_engine_transfer_retries_total{outcome="max_exceeded"}`. Once the cause is fixed, an operator
+requeues the transfer and reconciliation retries it after `bridge.retry_delay`:
+
+```sql
+UPDATE transfers
+SET status = 'pending', retry_count = 0, error_message = NULL, updated_at = now()
+WHERE id = '<transfer id>' AND status = 'failed';
+```
+
+The relayer checks the destination chain before it mints or releases, so a requeued transfer that was
+already applied is marked `completed` rather than applied twice.
+
 **Balance correctness is maintained by the indexer, not by reconciliation.** The indexer subscribes to the
 Canton Ledger API and watches holding creations and archivals as they happen, applying each to its
 materialised balances. There is no periodic balance reconciliation loop, and none is needed: the indexer
