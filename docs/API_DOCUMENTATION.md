@@ -533,9 +533,11 @@ operator action. The full sequence is in `docs/ARCHITECTURE.md` (Flows 2 and 2b)
 
 ### 7.1 Deposit: Ethereum to Canton
 
-The recipient must be a registered user. The bridge identifies them by the `fingerprint` returned at
-registration (section 3): `keccak256` of their EVM address, a 32-byte value written as `0x` and 64 hex
-digits.
+The recipient must be a user registered with an EVM address (section 3). The bridge identifies them by
+the `fingerprint` returned at that registration: `keccak256` of their EVM address, a 32-byte value written
+as `0x` and 64 hex digits. A Canton-native registration, which links an existing Canton party, returns
+that party's namespace fingerprint instead: 34 bytes (`1220…`), which doesn't fit the contract's
+`bytes32`. Users registered that way can't receive bridge deposits.
 
 1. Approve the bridge contract to spend the amount on the PROMPT token (`approve(bridge, amount)`).
 2. Call `depositToCanton(token, amount, cantonRecipient)` on the bridge contract, with the PROMPT token
@@ -545,6 +547,12 @@ The relayer sees the `DepositToCanton` event and mints the same amount to the us
 balance then appears in `balanceOf` on `/eth` and in the REST balance endpoints. A deposit below the
 contract's `minTransferAmount`, above its `maxTransferAmount`, or made while the bridge is paused reverts
 on Ethereum and never reaches the relayer.
+
+> **Check the fingerprint before depositing.** The contract rejects only a zero `cantonRecipient`. Tokens
+> deposited to a fingerprint that isn't registered, or is mistyped, are locked in the bridge. The relayer
+> can't resolve such a fingerprint to a party, so it can't mint, and the transfer fails once its retries
+> run out. Only the bridge owner can recover the tokens: pause the bridge, then call `emergencyWithdraw`,
+> which sends them to the owner, who returns them to the depositor by hand.
 
 ### 7.2 Withdrawal: Canton to Ethereum
 
