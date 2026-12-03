@@ -327,6 +327,19 @@ func (s *InstrumentedStore) ListBalancesForToken(
 	return balances, total, err
 }
 
+func (s *InstrumentedStore) ListHoldings(
+	ctx context.Context, partyID, admin, id string, p indexer.Pagination,
+) ([]*indexer.Holding, int64, error) {
+	timer := prometheus.NewTimer(s.metrics.ObserveQueryDuration(OpListHoldings))
+	defer timer.ObserveDuration()
+
+	holdings, total, err := s.inner.ListHoldings(ctx, partyID, admin, id, p)
+	if err != nil {
+		s.metrics.IncErrors(OpListHoldings)
+	}
+	return holdings, total, err
+}
+
 func (s *InstrumentedStore) GetEvent(ctx context.Context, contractID string) (*indexer.ParsedEvent, error) {
 	timer := prometheus.NewTimer(s.metrics.ObserveQueryDuration(OpGetEvent))
 	defer timer.ObserveDuration()

@@ -94,9 +94,9 @@ type Store interface {
 	// so replays are no-ops. The row is kept for history; no-op when not found.
 	FinalizeTransfer(ctx context.Context, contractID, status string) error
 
-	// InsertHolding records an active Utility.Registry.Holding contract so its amount
-	// and owner can be recovered when the contract is later archived (archive events
-	// carry only the contract ID). Idempotent on ContractID.
+	// InsertHolding records an active holding contract so its amount and owner can
+	// be recovered when the contract is later archived (archive events carry only
+	// the contract ID). Idempotent on ContractID.
 	InsertHolding(ctx context.Context, h *indexer.HoldingChange) error
 
 	// TakeHolding deletes the row for contractID and returns the stored owner/
@@ -357,6 +357,9 @@ func (p *Processor) processTransferEvent(ctx context.Context, tx Store, e *index
 // so attributing every create as a mint would inflate supply. Supply for Utility.
 // Registry instruments stays at 0 until we add explicit mint/burn-event tracking.
 func (p *Processor) processHoldingChange(ctx context.Context, tx Store, h *indexer.HoldingChange) error {
+	if h.Kind == indexer.HoldingKindCIP56 {
+		return processCIP56Holding(ctx, tx, h)
+	}
 	if h.IsArchived {
 		stored, ok, err := tx.TakeHolding(ctx, h.ContractID)
 		if err != nil {
@@ -396,6 +399,26 @@ func (p *Processor) processHoldingChange(ctx context.Context, tx Store, h *index
 	}
 	if err := tx.ApplyBalanceDelta(ctx, h.Owner, h.InstrumentAdmin, h.InstrumentID, h.Amount); err != nil {
 		return fmt.Errorf("apply holding create delta: %w", err)
+	}
+	return nil
+}
+
+// processCIP56Holding keeps indexer_holdings in step with the ledger for a
+// CIP56Holding. It never touches balances: those come from TokenTransferEvents,
+// so applying a delta here would count every CIP-56 amount twice.
+func processCIP56Holding(ctx context.Context, tx Store, h *indexer.HoldingChange) error {
+	if h.IsArchived {
+		if _, _, err := tx.TakeHolding(ctx, h.ContractID); err != nil {
+			return fmt.Errorf("take holding %s: %w", h.ContractID, err)
+		}
+		return nil
+	}
+	if h.Owner == "" || h.InstrumentID == "" || h.InstrumentAdmin == "" {
+		// A holding from a package version that predates instrumentId.
+		return nil
+	}
+	if err := tx.InsertHolding(ctx, h); err != nil {
+		return fmt.Errorf("insert holding %s: %w", h.ContractID, err)
 	}
 	return nil
 }

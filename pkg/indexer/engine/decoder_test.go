@@ -150,6 +150,97 @@ func TestHoldingDecoder_LockField(t *testing.T) {
 	assert.True(t, locked.Locked, "Some lock => escrowed")
 }
 
+func makeCIP56HoldingEvent(contractID, instrumentID string, lock streaming.FieldValue) *streaming.LedgerEvent {
+	return streaming.NewLedgerEvent(contractID, "pkg-id", cip56HoldingModule, cip56HoldingEntity, true,
+		map[string]streaming.FieldValue{
+			"issuer": streaming.MakePartyField(testIssuer),
+			"owner":  streaming.MakePartyField(testRecipient),
+			"amount": streaming.MakeNumericField(testAmount),
+			"instrumentId": streaming.MakeRecordField(map[string]streaming.FieldValue{
+				"admin": streaming.MakePartyField(testInstrumentAdmin),
+				"id":    streaming.MakeTextField(instrumentID),
+			}),
+			"lock": lock,
+		})
+}
+
+func TestCIP56HoldingDecoder_Created(t *testing.T) {
+	dec := NewCIP56HoldingDecoder(indexer.FilterModeAll, nil)
+
+	h, ok := dec(makeTx(7), makeCIP56HoldingEvent("h-1", testInstrumentID, streaming.MakeNoneField()))
+	require.True(t, ok)
+	assert.Equal(t, &indexer.HoldingChange{
+		Kind:            indexer.HoldingKindCIP56,
+		ContractID:      "h-1",
+		LedgerOffset:    7,
+		Owner:           testRecipient,
+		InstrumentAdmin: testInstrumentAdmin,
+		InstrumentID:    testInstrumentID,
+		Amount:          testAmount,
+	}, h)
+
+	locked, ok := dec(makeTx(8), makeCIP56HoldingEvent("h-2", testInstrumentID,
+		streaming.MakeSomeRecordField(map[string]streaming.FieldValue{})))
+	require.True(t, ok)
+	assert.True(t, locked.Locked)
+}
+
+func TestCIP56HoldingDecoder_Archived(t *testing.T) {
+	dec := NewCIP56HoldingDecoder(indexer.FilterModeWhitelist, nil)
+
+	ev := streaming.NewLedgerEvent("h-1", "pkg-id", cip56HoldingModule, cip56HoldingEntity, false, nil)
+	h, ok := dec(makeTx(9), ev)
+	require.True(t, ok, "an archive carries no instrument, so the whitelist cannot drop it")
+	assert.Equal(t, &indexer.HoldingChange{
+		Kind:         indexer.HoldingKindCIP56,
+		ContractID:   "h-1",
+		IsArchived:   true,
+		LedgerOffset: 9,
+	}, h)
+}
+
+func TestCIP56HoldingDecoder_Whitelist(t *testing.T) {
+	allowed := []indexer.InstrumentKey{{Admin: testInstrumentAdmin, ID: testInstrumentID}}
+	dec := NewCIP56HoldingDecoder(indexer.FilterModeWhitelist, allowed)
+
+	_, ok := dec(makeTx(1), makeCIP56HoldingEvent("h-1", testInstrumentID, streaming.MakeNoneField()))
+	assert.True(t, ok)
+
+	_, ok = dec(makeTx(1), makeCIP56HoldingEvent("h-2", "OTHER", streaming.MakeNoneField()))
+	assert.False(t, ok)
+}
+
+func TestCIP56HoldingDecoder_SkipsOtherTemplates(t *testing.T) {
+	dec := NewCIP56HoldingDecoder(indexer.FilterModeAll, nil)
+
+	_, ok := dec(makeTx(1), makeHoldingEvent("h-registry", streaming.MakeNoneField()))
+	assert.False(t, ok)
+}
+
+func TestHoldingDecoder_SkipsCIP56Holding(t *testing.T) {
+	dec := NewHoldingDecoder("pkg-id", zap.NewNop())
+
+	_, ok := dec(makeTx(1), makeCIP56HoldingEvent("h-1", testInstrumentID, streaming.MakeNoneField()))
+	assert.False(t, ok)
+}
+
+func TestMultiDecoder_RoutesHoldingKinds(t *testing.T) {
+	decode := NewMultiDecoder(
+		NewTokenTransferDecoder(indexer.FilterModeAll, nil, zap.NewNop()),
+		NewOfferDecoder("pkg-id", NewNopMetrics(), zap.NewNop()),
+		NewHoldingDecoder("pkg-id", zap.NewNop()),
+		NewCIP56HoldingDecoder(indexer.FilterModeAll, nil),
+	)
+
+	item, ok := decode(makeTx(1), makeCIP56HoldingEvent("h-cip56", testInstrumentID, streaming.MakeNoneField()))
+	require.True(t, ok)
+	assert.Equal(t, indexer.HoldingKindCIP56, item.(*indexer.HoldingChange).Kind)
+
+	item, ok = decode(makeTx(1), makeHoldingEvent("h-registry", streaming.MakeNoneField()))
+	require.True(t, ok)
+	assert.Equal(t, indexer.HoldingKindRegistry, item.(*indexer.HoldingChange).Kind)
+}
+
 func TestDecoder_FilterModeAll_Mint(t *testing.T) {
 	decode := NewTokenTransferDecoder(indexer.FilterModeAll, nil, zap.NewNop())
 

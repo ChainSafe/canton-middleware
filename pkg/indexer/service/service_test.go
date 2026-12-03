@@ -161,6 +161,31 @@ func TestSvc_ListBalancesForParty(t *testing.T) {
 	})
 }
 
+// ─── ListHoldings ─────────────────────────────────────────────────────────────
+
+func TestSvc_ListHoldings(t *testing.T) {
+	holding := &indexer.Holding{ContractID: "holding-1", PartyID: alice, InstrumentAdmin: admin, InstrumentID: "DEMO", Amount: "40.0"}
+	p := indexer.Pagination{Page: 2, Limit: 10}
+
+	t.Run("success", func(t *testing.T) {
+		svc, store := newSvc(t)
+		store.EXPECT().ListHoldings(mock.Anything, alice, admin, "DEMO", p).
+			Return([]*indexer.Holding{holding}, int64(11), nil)
+
+		page, err := svc.ListHoldings(context.Background(), alice, admin, "DEMO", p)
+		require.NoError(t, err)
+		assert.Equal(t, &indexer.Page[*indexer.Holding]{Items: []*indexer.Holding{holding}, Total: 11, Page: 2, Limit: 10}, page)
+	})
+
+	t.Run("store error", func(t *testing.T) {
+		svc, store := newSvc(t)
+		store.EXPECT().ListHoldings(mock.Anything, alice, "", "", p).Return(nil, int64(0), errors.New("db error"))
+
+		_, err := svc.ListHoldings(context.Background(), alice, "", "", p)
+		require.Error(t, err)
+	})
+}
+
 // ─── ListBalancesForToken ─────────────────────────────────────────────────────
 
 func TestSvc_ListBalancesForToken(t *testing.T) {

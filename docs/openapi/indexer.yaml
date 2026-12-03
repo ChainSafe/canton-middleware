@@ -7,10 +7,11 @@ info:
     The indexer streams token events from its Canton participant into PostgreSQL. It records:
 
     - CIP-56 `TokenTransferEvent` (mint, burn, transfer);
+    - CIP-56 holdings;
     - Utility Registry transfer offers;
     - Utility Registry holdings.
 
-    This API serves balances, supply, events and transfers derived from that stream.
+    This API serves balances, holdings, supply, events and transfers derived from that stream.
 
     **Access.** These routes are unauthenticated and intended for trusted callers, such as the API server
     and operational tooling. Restrict network access to this port; do not expose it publicly. A public,
@@ -31,7 +32,7 @@ tags:
   - name: Tokens
     description: Indexed tokens, supply and holders.
   - name: Parties
-    description: Per-party balances.
+    description: Per-party balances and holdings.
   - name: Transfers
     description: Direct and offer-based transfers.
   - name: Events
@@ -205,6 +206,47 @@ paths:
                 $ref: '#/components/schemas/Balance'
         '404':
           $ref: '#/components/responses/NotFound'
+  /indexer/v1/admin/parties/{partyID}/holdings:
+    get:
+      tags: [Parties]
+      operationId: listPartyHoldings
+      summary: List a party's holdings
+      description: |
+        The active holding contracts the party owns, as seen by this participant, ordered by instrument and
+        then by the offset that created them.
+
+        - **CIP-56 tokens.** Every active `CIP56Holding`. The party's balance is derived from transfer
+          events, not from these rows.
+        - **Utility Registry tokens** (for example USDCx). Unlocked holdings only, which are the ones the
+          party's balance is the sum of. A holding locked by a pending transfer offer is not listed.
+
+        Holdings are recorded from the offset at which an indexer version with this route first ran. CIP-56
+        holdings created earlier appear after a re-index.
+      parameters:
+        - $ref: '#/components/parameters/PartyID'
+        - name: admin
+          in: query
+          required: false
+          description: Return only holdings of instruments with this admin party.
+          schema:
+            type: string
+        - name: id
+          in: query
+          required: false
+          description: Return only holdings with this instrument ID, for example `DEMO`.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of holdings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HoldingPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /indexer/v1/admin/parties/{partyID}/events:
     get:
       tags: [Events]
@@ -434,6 +476,29 @@ components:
           type: string
         amount:
           $ref: '#/components/schemas/DecimalAmount'
+    Holding:
+      type: object
+      required: [contract_id, party_id, instrument_admin, instrument_id, amount, locked, ledger_offset]
+      properties:
+        contract_id:
+          type: string
+          description: Contract ID of the holding.
+        party_id:
+          type: string
+          description: The holding's owner.
+        instrument_admin:
+          type: string
+        instrument_id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        locked:
+          type: boolean
+          description: True when the holding carries a lock and is not spendable.
+        ledger_offset:
+          type: integer
+          format: int64
+          description: Offset of the transaction that created the holding.
     Event:
       type: object
       required: [instrument_id, instrument_admin, issuer, event_type, amount, contract_id, tx_id,
@@ -556,6 +621,16 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/Balance'
+    HoldingPage:
+      allOf:
+        - $ref: '#/components/schemas/PageEnvelope'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Holding'
     EventPage:
       allOf:
         - $ref: '#/components/schemas/PageEnvelope'

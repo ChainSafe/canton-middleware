@@ -200,6 +200,12 @@ func (ls *logService) ListBalancesForToken(
 	return ls.svc.ListBalancesForToken(ctx, admin, id, p)
 }
 
+func (ls *logService) ListHoldings(
+	ctx context.Context, partyID, admin, id string, p indexer.Pagination,
+) (*indexer.Page[*indexer.Holding], error) {
+	return ls.svc.ListHoldings(ctx, partyID, admin, id, p)
+}
+
 func (ls *logService) GetEvent(ctx context.Context, contractID string) (e *indexer.ParsedEvent, err error) {
 	start := time.Now()
 	ls.logger.Info("GetEvent started",
