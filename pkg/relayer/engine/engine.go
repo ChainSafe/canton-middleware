@@ -547,6 +547,9 @@ func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, de
 	t = current
 
 	if maxRetries > 0 && t.RetryCount >= maxRetries {
+		if e.completeIfMinted(ctx, t) {
+			return
+		}
 		e.logger.Warn("Transfer exceeded max retries, marking as failed",
 			zap.String("id", t.ID),
 			zap.Int("retry_count", t.RetryCount),
@@ -566,6 +569,32 @@ func (e *Engine) maybeRetryTransfer(ctx context.Context, t *relayer.Transfer, de
 	}
 
 	e.retryStuckTransfer(ctx, t, dest)
+}
+
+// completeIfMinted handles a deposit that exhausted its retries although its last
+// mint may have committed while the client saw an error. It marks the deposit
+// completed if the ledger shows it minted, and reports whether the transfer is
+// settled for this run. A failed ledger read also settles it, so that an
+// unknown outcome is never recorded as failed.
+func (e *Engine) completeIfMinted(ctx context.Context, t *relayer.Transfer) bool {
+	if t.Direction != relayer.DirectionEthereumToCanton || e.cantonClient == nil {
+		return false
+	}
+
+	state, err := e.cantonClient.GetDepositState(ctx, t.SourceTxHash)
+	if err != nil {
+		e.logger.Warn("Failed to check deposit state before marking it failed", zap.String("id", t.ID), zap.Error(err))
+		return true
+	}
+	if !state.Minted {
+		return false
+	}
+
+	e.logger.Info("Deposit was minted despite submission errors, marking as completed", zap.String("id", t.ID))
+	if err := e.store.UpdateTransferStatus(ctx, t.ID, relayer.TransferStatusCompleted, nil, nil); err != nil {
+		e.logger.Warn("Failed to mark minted deposit as completed", zap.String("id", t.ID), zap.Error(err))
+	}
+	return true
 }
 
 // retryStuckTransfer attempts to resubmit a pending transfer that has been stuck.
