@@ -79,9 +79,9 @@ func (_c *Store_GetBlockNumberByHash_Call) RunAndReturn(run func(context.Context
 	return _c
 }
 
-// GetEvmLogs provides a mock function with given fields: ctx, address, topic0, fromBlock, toBlock
-func (_m *Store) GetEvmLogs(ctx context.Context, address []byte, topic0 []byte, fromBlock uint64, toBlock uint64) ([]*ethrpc.EvmLog, error) {
-	ret := _m.Called(ctx, address, topic0, fromBlock, toBlock)
+// GetEvmLogs provides a mock function with given fields: ctx, filter
+func (_m *Store) GetEvmLogs(ctx context.Context, filter *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error) {
+	ret := _m.Called(ctx, filter)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetEvmLogs")
@@ -89,19 +89,19 @@ func (_m *Store) GetEvmLogs(ctx context.Context, address []byte, topic0 []byte, 
 
 	var r0 []*ethrpc.EvmLog
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, []byte, []byte, uint64, uint64) ([]*ethrpc.EvmLog, error)); ok {
-		return rf(ctx, address, topic0, fromBlock, toBlock)
+	if rf, ok := ret.Get(0).(func(context.Context, *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error)); ok {
+		return rf(ctx, filter)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, []byte, []byte, uint64, uint64) []*ethrpc.EvmLog); ok {
-		r0 = rf(ctx, address, topic0, fromBlock, toBlock)
+	if rf, ok := ret.Get(0).(func(context.Context, *ethrpc.LogFilter) []*ethrpc.EvmLog); ok {
+		r0 = rf(ctx, filter)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*ethrpc.EvmLog)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, []byte, []byte, uint64, uint64) error); ok {
-		r1 = rf(ctx, address, topic0, fromBlock, toBlock)
+	if rf, ok := ret.Get(1).(func(context.Context, *ethrpc.LogFilter) error); ok {
+		r1 = rf(ctx, filter)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -116,17 +116,14 @@ type Store_GetEvmLogs_Call struct {
 
 // GetEvmLogs is a helper method to define mock.On call
 //   - ctx context.Context
-//   - address []byte
-//   - topic0 []byte
-//   - fromBlock uint64
-//   - toBlock uint64
-func (_e *Store_Expecter) GetEvmLogs(ctx interface{}, address interface{}, topic0 interface{}, fromBlock interface{}, toBlock interface{}) *Store_GetEvmLogs_Call {
-	return &Store_GetEvmLogs_Call{Call: _e.mock.On("GetEvmLogs", ctx, address, topic0, fromBlock, toBlock)}
+//   - filter *ethrpc.LogFilter
+func (_e *Store_Expecter) GetEvmLogs(ctx interface{}, filter interface{}) *Store_GetEvmLogs_Call {
+	return &Store_GetEvmLogs_Call{Call: _e.mock.On("GetEvmLogs", ctx, filter)}
 }
 
-func (_c *Store_GetEvmLogs_Call) Run(run func(ctx context.Context, address []byte, topic0 []byte, fromBlock uint64, toBlock uint64)) *Store_GetEvmLogs_Call {
+func (_c *Store_GetEvmLogs_Call) Run(run func(ctx context.Context, filter *ethrpc.LogFilter)) *Store_GetEvmLogs_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].([]byte), args[2].([]byte), args[3].(uint64), args[4].(uint64))
+		run(args[0].(context.Context), args[1].(*ethrpc.LogFilter))
 	})
 	return _c
 }
@@ -136,7 +133,7 @@ func (_c *Store_GetEvmLogs_Call) Return(_a0 []*ethrpc.EvmLog, _a1 error) *Store_
 	return _c
 }
 
-func (_c *Store_GetEvmLogs_Call) RunAndReturn(run func(context.Context, []byte, []byte, uint64, uint64) ([]*ethrpc.EvmLog, error)) *Store_GetEvmLogs_Call {
+func (_c *Store_GetEvmLogs_Call) RunAndReturn(run func(context.Context, *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error)) *Store_GetEvmLogs_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -109,3 +109,28 @@ func TestDeposit_TwoDeposits_Accumulate(t *testing.T) {
 	sys.DSL.WaitForCantonBalance(ctx, t, regResp.Party, admin, id, "2")
 	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.PROMPT, account.Address, "2")
 }
+
+// TestDeposit_AmountBeyondCantonPrecision verifies that a deposit carrying more
+// decimals than Canton's Decimal holds is minted, truncated to 10 decimals.
+func TestDeposit_AmountBeyondCantonPrecision(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewFullStack(t)
+	ctx := context.Background()
+
+	admin := sys.Manifest.PromptInstrumentAdmin
+	id := sys.Manifest.PromptInstrumentID
+	tokenAddr := common.HexToAddress(sys.Manifest.PromptTokenAddr)
+
+	account := sys.DSL.NewFundedAccount(ctx, t, 1, tokenAddr, 1)
+
+	regResp := sys.DSL.RegisterUser(ctx, t, account)
+
+	// 0.5 PROMPT + 1 wei: the last wei is the 18th decimal.
+	depositAmount := new(big.Int).Add(new(big.Int).Div(one18, big.NewInt(2)), big.NewInt(1))
+	txHash := sys.DSL.Deposit(ctx, t, account, depositAmount)
+
+	sys.DSL.WaitForRelayerTransfer(ctx, t, txHash.Hex())
+	sys.DSL.WaitForCantonBalance(ctx, t, regResp.Party, admin, id, "0.5")
+	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.PROMPT, account.Address, "0.5")
+}

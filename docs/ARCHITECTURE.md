@@ -214,7 +214,9 @@ User sends tokens to another user via MetaMask.
 
 ### Flow 2: Bridge Deposit (Ethereum → Canton)
 
-User deposits PROMPT tokens from Ethereum to Canton.
+User deposits PROMPT tokens from Ethereum to Canton. Canton's `Decimal` holds 10 decimal places, so the
+relayer mints the deposited amount truncated to 10 decimals. A remainder below 1e-10 PROMPT is not minted
+and stays in the bridge contract.
 
 ```
 ┌──────────┐     ┌──────────┐     ┌─────────┐     ┌──────────┐     ┌────────┐
@@ -443,10 +445,16 @@ The middleware authenticates via OAuth2 to obtain JWT tokens. User transfers are
 ### State Management
 
 **Offsets (Checkpoints):**
-- Canton: `LedgerOffset` (absolute string)
-- Ethereum: `BlockNumber`
-- Stored in `chain_state` table
-- Updated only after successful processing
+- Canton: ledger offset. Ethereum: block number. Stored in the `chain_state` table.
+- The persisted offset is a position everything up to which has been handled; streams resume
+  strictly after it.
+  - After a transfer event, the relayer persists the position just before that event's Canton
+    transaction or Ethereum block, because the same transaction or block can hold further events.
+  - An Ethereum scan checkpoint persists the last block of a fully scanned range.
+  - A restart therefore replays the boundary transaction or block; replayed events are dropped by
+    the `transfers` table.
+- If an event can't be recorded in `transfers`, the processor stops without advancing the offset
+  and restarts from the last persisted offset, so the event is replayed rather than skipped.
 
 **Idempotency:**
 - Every event has a unique ID

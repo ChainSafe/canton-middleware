@@ -12,9 +12,8 @@ import (
 	"github.com/chainsafe/canton-middleware/pkg/ethrpc"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
-
-const evmLogsQueryLimit = 10000
 
 // PGStore is a PostgreSQL-backed EVM store for EthRPC.
 type PGStore struct {
@@ -270,25 +269,40 @@ func (s *PGStore) GetEvmLogsByTxHash(ctx context.Context, txHash []byte) ([]*eth
 	return logs, nil
 }
 
-// GetEvmLogs retrieves logs matching address/topic0 and block range.
-func (s *PGStore) GetEvmLogs(ctx context.Context, address []byte, topic0 []byte, fromBlock, toBlock uint64) ([]*ethrpc.EvmLog, error) {
+// topicColumns maps a topic position to its evm_logs column.
+var topicColumns = [ethrpc.MaxLogTopics]string{"topic0", "topic1", "topic2", "topic3"}
+
+// GetEvmLogs retrieves logs matching the filter, ordered by block, transaction
+// and log index. It returns ethrpc.ErrTooManyLogs when more than
+// ethrpc.MaxLogResults logs match.
+func (s *PGStore) GetEvmLogs(ctx context.Context, filter *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error) {
 	var daos []EvmLogDao
 	query := s.db.NewSelect().
 		Model(&daos).
-		Where("block_number >= ?", fromBlock).
-		Where("block_number <= ?", toBlock).
 		OrderExpr("block_number ASC, tx_index ASC, log_index ASC").
-		Limit(evmLogsQueryLimit)
+		Limit(ethrpc.MaxLogResults + 1)
 
-	if address != nil {
-		query = query.Where("address = ?", address)
+	if filter.BlockHash != nil {
+		query = query.Where("block_hash = ?", filter.BlockHash)
+	} else {
+		query = query.
+			Where("block_number >= ?", filter.FromBlock).
+			Where("block_number <= ?", filter.ToBlock)
 	}
-	if topic0 != nil {
-		query = query.Where("topic0 = ?", topic0)
+	if len(filter.Addresses) > 0 {
+		query = query.Where("address = ANY(?)", pgdialect.Array(filter.Addresses))
+	}
+	for i, values := range filter.Topics {
+		if len(values) > 0 {
+			query = query.Where("? = ANY(?)", bun.Ident(topicColumns[i]), pgdialect.Array(values))
+		}
 	}
 
 	if err := query.Scan(ctx); err != nil {
 		return nil, fmt.Errorf("get evm logs: %w", err)
+	}
+	if len(daos) > ethrpc.MaxLogResults {
+		return nil, ethrpc.ErrTooManyLogs
 	}
 	logs := make([]*ethrpc.EvmLog, 0, len(daos))
 	for i := range daos {

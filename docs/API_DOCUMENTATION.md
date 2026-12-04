@@ -416,6 +416,13 @@ Receipts and logs carry the real block number, block hash and time (`blockTimest
 `eth_sendRawTransaction` returns as soon as the intent is queued; the Canton submission happens
 asynchronously, so poll `eth_getTransactionReceipt` for the terminal status.
 
+`eth_getLogs` follows the standard filter semantics. `address` is one address or an array, and any may
+match. `topics` has up to four positions that must all match; each is `null`, one hash or an array of
+alternatives. `blockHash` selects a single block and can't be combined with `fromBlock`/`toBlock`.
+Unlike geth, an omitted `fromBlock` covers the whole chain, and block tags resolve to the last block
+with logs. A query matching more than 10,000 logs is rejected with `-32005` (limit exceeded); narrow the
+block range or filters.
+
 ### 5.3 The ERC-20 facade
 
 `eth_call` dispatches on the function selector and supports `balanceOf`, `decimals`, `symbol`, `name`,
