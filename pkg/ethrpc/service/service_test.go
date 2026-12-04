@@ -693,17 +693,21 @@ func TestService_GetLogs(t *testing.T) {
 	query := ethrpc.FilterQuery{
 		FromBlock: &ethrpc.BlockTag{Number: &from},
 		ToBlock:   &ethrpc.BlockTag{Number: &to},
-		Address:   contractAddr,
+		Addresses: []common.Address{contractAddr},
+	}
+	inRange := func(from, to uint64) any {
+		return mock.MatchedBy(func(f *ethrpc.LogFilter) bool { return f.FromBlock == from && f.ToBlock == to })
 	}
 
-	t.Run("empty result", func(t *testing.T) {
+	t.Run("empty result encodes as an empty list", func(t *testing.T) {
+		// Explicit bounds need no latest-block lookup; the strict mock fails on one.
 		store := mocks.NewStore(t)
-		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
-		store.EXPECT().GetEvmLogs(mock.Anything, mock.Anything, mock.Anything, uint64(0), uint64(100)).Return(nil, nil)
+		store.EXPECT().GetEvmLogs(mock.Anything, inRange(0, 100)).Return(nil, nil)
 		svc := newSvc(t, defaultCfg(), store, nil)
 
 		got, err := svc.GetLogs(context.Background(), query)
 		require.NoError(t, err)
+		require.NotNil(t, got)
 		assert.Empty(t, got)
 	})
 
@@ -720,9 +724,7 @@ func TestService_GetLogs(t *testing.T) {
 		}
 
 		store := mocks.NewStore(t)
-		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
-		store.EXPECT().GetEvmLogs(mock.Anything, mock.Anything, mock.Anything, uint64(0), uint64(100)).
-			Return([]*ethrpc.EvmLog{dbLog}, nil)
+		store.EXPECT().GetEvmLogs(mock.Anything, inRange(0, 100)).Return([]*ethrpc.EvmLog{dbLog}, nil)
 		svc := newSvc(t, defaultCfg(), store, nil)
 
 		got, err := svc.GetLogs(context.Background(), query)
@@ -733,11 +735,114 @@ func TestService_GetLogs(t *testing.T) {
 		assert.Equal(t, uint64(50), got[0].BlockNumber)
 	})
 
-	t.Run("store error propagates", func(t *testing.T) {
+	t.Run("addresses and every topic position reach the store", func(t *testing.T) {
+		other := common.HexToAddress("0x2000000000000000000000000000000000000002")
+		transfer := common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")
+		sender := common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000dead")
+		recipientA := common.HexToHash("0x00000000000000000000000000000000000000000000000000000000000000aa")
+		recipientB := common.HexToHash("0x00000000000000000000000000000000000000000000000000000000000000bb")
+		q := ethrpc.FilterQuery{
+			Addresses: []common.Address{contractAddr, other},
+			Topics:    [][]common.Hash{{transfer}, {sender}, {recipientA, recipientB}},
+		}
+		want := &ethrpc.LogFilter{
+			Addresses: [][]byte{contractAddr.Bytes(), other.Bytes()},
+			Topics:    [ethrpc.MaxLogTopics][][]byte{{transfer.Bytes()}, {sender.Bytes()}, {recipientA.Bytes(), recipientB.Bytes()}},
+			FromBlock: 0,
+			ToBlock:   50,
+		}
+
 		store := mocks.NewStore(t)
 		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
-		store.EXPECT().GetEvmLogs(mock.Anything, mock.Anything, mock.Anything, uint64(0), uint64(100)).
-			Return(nil, errors.New("db error"))
+		store.EXPECT().GetEvmLogs(mock.Anything, want).Return(nil, nil)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		_, err := svc.GetLogs(context.Background(), q)
+		require.NoError(t, err)
+	})
+
+	t.Run("a wildcard topic position stays empty", func(t *testing.T) {
+		recipient := common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000dead")
+		store := mocks.NewStore(t)
+		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
+		store.EXPECT().GetEvmLogs(mock.Anything, mock.MatchedBy(func(f *ethrpc.LogFilter) bool {
+			return len(f.Topics[0]) == 0 && len(f.Topics[1]) == 0 && len(f.Topics[2]) == 1 && len(f.Topics[3]) == 0
+		})).Return(nil, nil)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		_, err := svc.GetLogs(context.Background(), ethrpc.FilterQuery{Topics: [][]common.Hash{nil, nil, {recipient}}})
+		require.NoError(t, err)
+	})
+
+	t.Run("blockHash replaces the block range", func(t *testing.T) {
+		blockHash := common.HexToHash("0xbbbb000000000000000000000000000000000000000000000000000000000001")
+		store := mocks.NewStore(t)
+		store.EXPECT().GetEvmLogs(mock.Anything, &ethrpc.LogFilter{BlockHash: blockHash.Bytes()}).Return(nil, nil)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		got, err := svc.GetLogs(context.Background(), ethrpc.FilterQuery{BlockHash: &blockHash})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("explicit fromBlock after toBlock is a bad request", func(t *testing.T) {
+		hi, lo := uint64(32), uint64(16)
+		store := mocks.NewStore(t)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		_, err := svc.GetLogs(context.Background(), ethrpc.FilterQuery{
+			FromBlock: &ethrpc.BlockTag{Number: &hi},
+			ToBlock:   &ethrpc.BlockTag{Number: &lo},
+		})
+		require.Error(t, err)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+		assert.Contains(t, err.Error(), "invalid block range")
+	})
+
+	// eth_blockNumber runs ahead of the latest mined block (50 here), so clients
+	// send ranges like this one; they hold no logs yet rather than being invalid.
+	t.Run("range ending at a tag past the latest mined block is empty", func(t *testing.T) {
+		from := uint64(1000)
+		store := mocks.NewStore(t)
+		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		got, err := svc.GetLogs(context.Background(), ethrpc.FilterQuery{FromBlock: &ethrpc.BlockTag{Number: &from}})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Empty(t, got)
+	})
+
+	t.Run("too many results is returned unwrapped with -32005", func(t *testing.T) {
+		store := mocks.NewStore(t)
+		store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
+		store.EXPECT().GetEvmLogs(mock.Anything, mock.Anything).Return(nil, ethrpc.ErrTooManyLogs)
+		svc := newSvc(t, defaultCfg(), store, nil)
+
+		_, err := svc.GetLogs(context.Background(), ethrpc.FilterQuery{})
+		require.Equal(t, ethrpc.ErrTooManyLogs, err)
+		coded, ok := err.(interface{ ErrorCode() int })
+		require.True(t, ok)
+		assert.Equal(t, -32005, coded.ErrorCode())
+	})
+
+	t.Run("direct callers get the same checks as JSON callers", func(t *testing.T) {
+		blockHash := common.HexToHash("0xbbbb000000000000000000000000000000000000000000000000000000000001")
+		ten := uint64(10)
+		for name, q := range map[string]ethrpc.FilterQuery{
+			"five topic positions":   {Topics: make([][]common.Hash, 5)},
+			"blockHash with a range": {BlockHash: &blockHash, FromBlock: &ethrpc.BlockTag{Number: &ten}},
+		} {
+			svc := newSvc(t, defaultCfg(), mocks.NewStore(t), nil)
+			_, err := svc.GetLogs(context.Background(), q)
+			require.Error(t, err, name)
+			assert.True(t, apperr.Is(err, apperr.CategoryDataError), name)
+		}
+	})
+
+	t.Run("store error propagates", func(t *testing.T) {
+		store := mocks.NewStore(t)
+		store.EXPECT().GetEvmLogs(mock.Anything, inRange(0, 100)).Return(nil, errors.New("db error"))
 		svc := newSvc(t, defaultCfg(), store, nil)
 
 		_, err := svc.GetLogs(context.Background(), query)
@@ -759,7 +864,7 @@ func TestService_GetLogs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := mocks.NewStore(t)
 			store.EXPECT().GetLatestEvmBlockNumber(mock.Anything).Return(uint64(50), nil)
-			store.EXPECT().GetEvmLogs(mock.Anything, mock.Anything, mock.Anything, tc.wantFrom, tc.wantTo).Return(nil, nil)
+			store.EXPECT().GetEvmLogs(mock.Anything, inRange(tc.wantFrom, tc.wantTo)).Return(nil, nil)
 			svc := newSvc(t, defaultCfg(), store, nil)
 
 			_, err := svc.GetLogs(context.Background(), tc.query)

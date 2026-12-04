@@ -906,13 +906,17 @@ paths:
           It is omitted for transfers made before the field was introduced.
         - `approve` and `transferFrom` are not supported.
 
-        **Block selectors.** They accept `latest`, `earliest`, `pending`, a hex number or a block hash,
-        except in `eth_getLogs`.
+        **Block selectors.** They accept `latest`, `earliest`, `pending`, a hex number or a block hash.
+        `eth_getLogs` takes `fromBlock` and `toBlock` as a hex number or tag, or a single `blockHash` instead.
+
+        **Log filters.** `eth_getLogs` follows the standard semantics: `address` is one address or an array
+        (any may match); `topics` has up to four positions that must all match, each `null`, one hash or an
+        array of alternatives. Unlike geth, an omitted `fromBlock` covers the whole chain.
 
         **Known limitations.**
 
-        - `eth_getLogs` needs hex `fromBlock` and `toBlock` (no tags), a single `address`, and exact-match
-          topics.
+        - `eth_getLogs` returns at most 10,000 logs. A query matching more is rejected with `-32005`
+          (limit exceeded); narrow the block range or filters.
         - Blocks returned by `eth_getBlockBy*` are synthetic: they have empty transaction lists, empty-list
           roots and a timestamp of block number × 12 seconds. Receipts and logs carry the real block and time.
       security: []
