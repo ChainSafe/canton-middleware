@@ -357,6 +357,64 @@ func (_c *CantonBridge_InitiateWithdrawal_Call) RunAndReturn(run func(context.Co
 	return _c
 }
 
+// ListPendingWithdrawals provides a mock function with given fields: ctx
+func (_m *CantonBridge) ListPendingWithdrawals(ctx context.Context) ([]*bridge.WithdrawalEvent, error) {
+	ret := _m.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPendingWithdrawals")
+	}
+
+	var r0 []*bridge.WithdrawalEvent
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context) ([]*bridge.WithdrawalEvent, error)); ok {
+		return rf(ctx)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context) []*bridge.WithdrawalEvent); ok {
+		r0 = rf(ctx)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*bridge.WithdrawalEvent)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = rf(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// CantonBridge_ListPendingWithdrawals_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListPendingWithdrawals'
+type CantonBridge_ListPendingWithdrawals_Call struct {
+	*mock.Call
+}
+
+// ListPendingWithdrawals is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *CantonBridge_Expecter) ListPendingWithdrawals(ctx interface{}) *CantonBridge_ListPendingWithdrawals_Call {
+	return &CantonBridge_ListPendingWithdrawals_Call{Call: _e.mock.On("ListPendingWithdrawals", ctx)}
+}
+
+func (_c *CantonBridge_ListPendingWithdrawals_Call) Run(run func(ctx context.Context)) *CantonBridge_ListPendingWithdrawals_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context))
+	})
+	return _c
+}
+
+func (_c *CantonBridge_ListPendingWithdrawals_Call) Return(_a0 []*bridge.WithdrawalEvent, _a1 error) *CantonBridge_ListPendingWithdrawals_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *CantonBridge_ListPendingWithdrawals_Call) RunAndReturn(run func(context.Context) ([]*bridge.WithdrawalEvent, error)) *CantonBridge_ListPendingWithdrawals_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ProcessDepositAndMint provides a mock function with given fields: ctx, req
 func (_m *CantonBridge) ProcessDepositAndMint(ctx context.Context, req bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error) {
 	ret := _m.Called(ctx, req)
