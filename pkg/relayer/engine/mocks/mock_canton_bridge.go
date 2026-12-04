@@ -129,6 +129,65 @@ func (_c *CantonBridge_CreatePendingDeposit_Call) RunAndReturn(run func(context.
 	return _c
 }
 
+// GetDepositState provides a mock function with given fields: ctx, evmTxHash
+func (_m *CantonBridge) GetDepositState(ctx context.Context, evmTxHash string) (*bridge.DepositState, error) {
+	ret := _m.Called(ctx, evmTxHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetDepositState")
+	}
+
+	var r0 *bridge.DepositState
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*bridge.DepositState, error)); ok {
+		return rf(ctx, evmTxHash)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *bridge.DepositState); ok {
+		r0 = rf(ctx, evmTxHash)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*bridge.DepositState)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, evmTxHash)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// CantonBridge_GetDepositState_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetDepositState'
+type CantonBridge_GetDepositState_Call struct {
+	*mock.Call
+}
+
+// GetDepositState is a helper method to define mock.On call
+//   - ctx context.Context
+//   - evmTxHash string
+func (_e *CantonBridge_Expecter) GetDepositState(ctx interface{}, evmTxHash interface{}) *CantonBridge_GetDepositState_Call {
+	return &CantonBridge_GetDepositState_Call{Call: _e.mock.On("GetDepositState", ctx, evmTxHash)}
+}
+
+func (_c *CantonBridge_GetDepositState_Call) Run(run func(ctx context.Context, evmTxHash string)) *CantonBridge_GetDepositState_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *CantonBridge_GetDepositState_Call) Return(_a0 *bridge.DepositState, _a1 error) *CantonBridge_GetDepositState_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *CantonBridge_GetDepositState_Call) RunAndReturn(run func(context.Context, string) (*bridge.DepositState, error)) *CantonBridge_GetDepositState_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetLatestLedgerOffset provides a mock function with given fields: ctx
 func (_m *CantonBridge) GetLatestLedgerOffset(ctx context.Context) (int64, error) {
 	ret := _m.Called(ctx)
@@ -298,27 +357,29 @@ func (_c *CantonBridge_InitiateWithdrawal_Call) RunAndReturn(run func(context.Co
 	return _c
 }
 
-// IsDepositProcessed provides a mock function with given fields: ctx, evmTxHash
-func (_m *CantonBridge) IsDepositProcessed(ctx context.Context, evmTxHash string) (bool, error) {
-	ret := _m.Called(ctx, evmTxHash)
+// ProcessDepositAndMint provides a mock function with given fields: ctx, req
+func (_m *CantonBridge) ProcessDepositAndMint(ctx context.Context, req bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error) {
+	ret := _m.Called(ctx, req)
 
 	if len(ret) == 0 {
-		panic("no return value specified for IsDepositProcessed")
+		panic("no return value specified for ProcessDepositAndMint")
 	}
 
-	var r0 bool
+	var r0 *bridge.ProcessedDeposit
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string) (bool, error)); ok {
-		return rf(ctx, evmTxHash)
+	if rf, ok := ret.Get(0).(func(context.Context, bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error)); ok {
+		return rf(ctx, req)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string) bool); ok {
-		r0 = rf(ctx, evmTxHash)
+	if rf, ok := ret.Get(0).(func(context.Context, bridge.ProcessDepositRequest) *bridge.ProcessedDeposit); ok {
+		r0 = rf(ctx, req)
 	} else {
-		r0 = ret.Get(0).(bool)
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*bridge.ProcessedDeposit)
+		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = rf(ctx, evmTxHash)
+	if rf, ok := ret.Get(1).(func(context.Context, bridge.ProcessDepositRequest) error); ok {
+		r1 = rf(ctx, req)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -326,31 +387,31 @@ func (_m *CantonBridge) IsDepositProcessed(ctx context.Context, evmTxHash string
 	return r0, r1
 }
 
-// CantonBridge_IsDepositProcessed_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsDepositProcessed'
-type CantonBridge_IsDepositProcessed_Call struct {
+// CantonBridge_ProcessDepositAndMint_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ProcessDepositAndMint'
+type CantonBridge_ProcessDepositAndMint_Call struct {
 	*mock.Call
 }
 
-// IsDepositProcessed is a helper method to define mock.On call
+// ProcessDepositAndMint is a helper method to define mock.On call
 //   - ctx context.Context
-//   - evmTxHash string
-func (_e *CantonBridge_Expecter) IsDepositProcessed(ctx interface{}, evmTxHash interface{}) *CantonBridge_IsDepositProcessed_Call {
-	return &CantonBridge_IsDepositProcessed_Call{Call: _e.mock.On("IsDepositProcessed", ctx, evmTxHash)}
+//   - req bridge.ProcessDepositRequest
+func (_e *CantonBridge_Expecter) ProcessDepositAndMint(ctx interface{}, req interface{}) *CantonBridge_ProcessDepositAndMint_Call {
+	return &CantonBridge_ProcessDepositAndMint_Call{Call: _e.mock.On("ProcessDepositAndMint", ctx, req)}
 }
 
-func (_c *CantonBridge_IsDepositProcessed_Call) Run(run func(ctx context.Context, evmTxHash string)) *CantonBridge_IsDepositProcessed_Call {
+func (_c *CantonBridge_ProcessDepositAndMint_Call) Run(run func(ctx context.Context, req bridge.ProcessDepositRequest)) *CantonBridge_ProcessDepositAndMint_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string))
+		run(args[0].(context.Context), args[1].(bridge.ProcessDepositRequest))
 	})
 	return _c
 }
 
-func (_c *CantonBridge_IsDepositProcessed_Call) Return(_a0 bool, _a1 error) *CantonBridge_IsDepositProcessed_Call {
+func (_c *CantonBridge_ProcessDepositAndMint_Call) Return(_a0 *bridge.ProcessedDeposit, _a1 error) *CantonBridge_ProcessDepositAndMint_Call {
 	_c.Call.Return(_a0, _a1)
 	return _c
 }
 
-func (_c *CantonBridge_IsDepositProcessed_Call) RunAndReturn(run func(context.Context, string) (bool, error)) *CantonBridge_IsDepositProcessed_Call {
+func (_c *CantonBridge_ProcessDepositAndMint_Call) RunAndReturn(run func(context.Context, bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error)) *CantonBridge_ProcessDepositAndMint_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -408,65 +469,6 @@ func (_c *CantonBridge_ProcessWithdrawal_Call) Return(_a0 string, _a1 error) *Ca
 }
 
 func (_c *CantonBridge_ProcessWithdrawal_Call) RunAndReturn(run func(context.Context, string) (string, error)) *CantonBridge_ProcessWithdrawal_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// ProcessDepositAndMint provides a mock function with given fields: ctx, req
-func (_m *CantonBridge) ProcessDepositAndMint(ctx context.Context, req bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error) {
-	ret := _m.Called(ctx, req)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ProcessDepositAndMint")
-	}
-
-	var r0 *bridge.ProcessedDeposit
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error)); ok {
-		return rf(ctx, req)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, bridge.ProcessDepositRequest) *bridge.ProcessedDeposit); ok {
-		r0 = rf(ctx, req)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*bridge.ProcessedDeposit)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, bridge.ProcessDepositRequest) error); ok {
-		r1 = rf(ctx, req)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// CantonBridge_ProcessDepositAndMint_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ProcessDepositAndMint'
-type CantonBridge_ProcessDepositAndMint_Call struct {
-	*mock.Call
-}
-
-// ProcessDepositAndMint is a helper method to define mock.On call
-//   - ctx context.Context
-//   - req bridge.ProcessDepositRequest
-func (_e *CantonBridge_Expecter) ProcessDepositAndMint(ctx interface{}, req interface{}) *CantonBridge_ProcessDepositAndMint_Call {
-	return &CantonBridge_ProcessDepositAndMint_Call{Call: _e.mock.On("ProcessDepositAndMint", ctx, req)}
-}
-
-func (_c *CantonBridge_ProcessDepositAndMint_Call) Run(run func(ctx context.Context, req bridge.ProcessDepositRequest)) *CantonBridge_ProcessDepositAndMint_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(bridge.ProcessDepositRequest))
-	})
-	return _c
-}
-
-func (_c *CantonBridge_ProcessDepositAndMint_Call) Return(_a0 *bridge.ProcessedDeposit, _a1 error) *CantonBridge_ProcessDepositAndMint_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *CantonBridge_ProcessDepositAndMint_Call) RunAndReturn(run func(context.Context, bridge.ProcessDepositRequest) (*bridge.ProcessedDeposit, error)) *CantonBridge_ProcessDepositAndMint_Call {
 	_c.Call.Return(run)
 	return _c
 }

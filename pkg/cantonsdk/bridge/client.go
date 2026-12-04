@@ -37,9 +37,10 @@ const (
 
 // Bridge defines bridge operations.
 type Bridge interface {
-	// IsDepositProcessed returns true if a deposit with the given EVM tx hash already exists as an active
-	// PendingDeposit or DepositReceipt contract.
-	IsDepositProcessed(ctx context.Context, evmTxHash string) (bool, error)
+	// GetDepositState returns whether the deposit with the given EVM tx hash has been minted
+	// (an active DepositReceipt exists) and its active PendingDeposit, if any, both read at
+	// the same ledger offset.
+	GetDepositState(ctx context.Context, evmTxHash string) (*DepositState, error)
 
 	// GetWayfinderBridgeConfigCID returns the active WayfinderBridgeConfig contract id.
 	GetWayfinderBridgeConfigCID(ctx context.Context) (string, error)
@@ -122,61 +123,72 @@ func (c *Client) GetWayfinderBridgeConfigCID(ctx context.Context) (string, error
 	return events[0].ContractId, nil
 }
 
-func (c *Client) IsDepositProcessed(ctx context.Context, evmTxHash string) (bool, error) {
+func (c *Client) GetDepositState(ctx context.Context, evmTxHash string) (*DepositState, error) {
 	if evmTxHash == "" {
-		return false, fmt.Errorf("evm tx hash is required")
+		return nil, fmt.Errorf("evm tx hash is required")
 	}
 
+	state := &DepositState{}
 	end, err := c.ledger.GetLedgerEnd(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if end == 0 {
-		return false, nil
+		return state, nil
 	}
 
+	// Both lookups read the same offset: a deposit being processed concurrently is
+	// then seen as either pending or minted, never as neither.
+	receipt, err := c.findDepositContract(ctx, end, "DepositReceipt", evmTxHash)
+	if err != nil {
+		return nil, err
+	}
+	if receipt != nil {
+		state.Minted = true
+		return state, nil
+	}
+
+	pending, err := c.findDepositContract(ctx, end, "PendingDeposit", evmTxHash)
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil {
+		return state, nil
+	}
+	fields := values.RecordToMap(pending.CreateArguments)
+	m, err := c.identity.GetFingerprintMapping(ctx, values.Text(fields["fingerprint"]))
+	if err != nil {
+		return nil, err
+	}
+	state.Pending = &PendingDeposit{
+		ContractID:  pending.ContractId,
+		MappingCID:  m.ContractID,
+		Fingerprint: m.Fingerprint,
+		CreatedAt:   pending.CreatedAt.AsTime(),
+	}
+	return state, nil
+}
+
+// findDepositContract returns the Common.FingerprintAuth contract of the given
+// template (PendingDeposit or DepositReceipt) for evmTxHash active at offset, or
+// nil if there is none.
+func (c *Client) findDepositContract(ctx context.Context, offset int64, entityName, evmTxHash string) (*lapiv2.CreatedEvent, error) {
 	// Common.FingerprintAuth templates live in the identity package, not the bridge package.
-	// Use the identity client's package ID so the ACS query targets the correct package.
-	identityPkgID := c.identity.PackageID()
-	pendingTID := &lapiv2.Identifier{
-		PackageId:  identityPkgID,
+	tid := &lapiv2.Identifier{
+		PackageId:  c.identity.PackageID(),
 		ModuleName: "Common.FingerprintAuth",
-		EntityName: "PendingDeposit",
+		EntityName: entityName,
 	}
-	receiptTID := &lapiv2.Identifier{
-		PackageId:  identityPkgID,
-		ModuleName: "Common.FingerprintAuth",
-		EntityName: "DepositReceipt",
-	}
-
-	check := func(tid *lapiv2.Identifier) (bool, error) {
-		var events []*lapiv2.CreatedEvent
-		events, err = c.ledger.GetActiveContractsByTemplate(ctx, end, []string{c.cfg.OperatorParty}, tid)
-		if err != nil {
-			return false, err
-		}
-		for _, ce := range events {
-			fields := values.RecordToMap(ce.CreateArguments)
-			if values.Text(fields["evmTxHash"]) == evmTxHash {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-
-	ok, err := check(pendingTID)
+	events, err := c.ledger.GetActiveContractsByTemplate(ctx, offset, []string{c.cfg.OperatorParty}, tid)
 	if err != nil {
-		return false, fmt.Errorf("query PendingDeposit: %w", err)
+		return nil, fmt.Errorf("query %s: %w", entityName, err)
 	}
-	if ok {
-		return true, nil
+	for _, ce := range events {
+		if values.Text(values.RecordToMap(ce.CreateArguments)["evmTxHash"]) == evmTxHash {
+			return ce, nil
+		}
 	}
-
-	ok, err = check(receiptTID)
-	if err != nil {
-		return false, fmt.Errorf("query DepositReceipt: %w", err)
-	}
-	return ok, nil
+	return nil, nil
 }
 
 func (c *Client) CreatePendingDeposit(ctx context.Context, req CreatePendingDepositRequest) (*PendingDeposit, error) {
@@ -210,12 +222,17 @@ func (c *Client) CreatePendingDeposit(ctx context.Context, req CreatePendingDepo
 		},
 	}
 
+	commandID := req.CommandID
+	if commandID == "" {
+		commandID = uuid.NewString()
+	}
+
 	resp, err := c.ledger.Command().SubmitAndWaitForTransaction(
 		c.ledger.AuthContext(ctx),
 		&lapiv2.SubmitAndWaitForTransactionRequest{
 			Commands: &lapiv2.Commands{
 				SynchronizerId: c.cfg.DomainID,
-				CommandId:      uuid.NewString(),
+				CommandId:      commandID,
 				UserId:         c.cfg.UserID,
 				ActAs:          []string{c.cfg.OperatorParty},
 				Commands:       []*lapiv2.Command{cmd},
@@ -223,6 +240,9 @@ func (c *Client) CreatePendingDeposit(ctx context.Context, req CreatePendingDepo
 		},
 	)
 	if err != nil {
+		if isAlreadyExistsError(err) {
+			return nil, fmt.Errorf("create pending deposit: %w: %w", ErrDuplicateCommand, err)
+		}
 		return nil, fmt.Errorf("create pending deposit: %w", err)
 	}
 	if resp.Transaction == nil {

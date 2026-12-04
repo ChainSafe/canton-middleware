@@ -52,21 +52,33 @@ func (d *CantonDestination) SubmitTransfer(ctx context.Context, event *relayer.E
 	}
 	amountStr := bigIntToDecimal(amount, decimalPlaces)
 
-	alreadyProcessed, err := d.client.IsDepositProcessed(ctx, event.SourceTxHash)
+	// Fail closed: proceeding without knowing whether the deposit was minted risks a second mint.
+	state, err := d.client.GetDepositState(ctx, event.SourceTxHash)
 	if err != nil {
-		d.logger.Warn("Failed to check if deposit is already processed, continuing",
-			zap.String("source_tx_hash", event.SourceTxHash), zap.Error(err))
-	} else if alreadyProcessed {
+		return "", false, fmt.Errorf("check deposit state: %w", err)
+	}
+	if state.Minted {
 		return "", true, nil
 	}
 
-	pendingDeposit, err := d.client.CreatePendingDeposit(ctx, canton.CreatePendingDepositRequest{
-		Fingerprint: event.Recipient,
-		Amount:      amountStr,
-		EvmTxHash:   event.SourceTxHash,
-	})
-	if err != nil {
-		return "", false, fmt.Errorf("create pending deposit: %w", err)
+	// A PendingDeposit left by an earlier attempt whose mint failed is finished, not recreated.
+	pendingDeposit := state.Pending
+	if pendingDeposit == nil {
+		// The command ID is fixed per deposit event, so the ledger rejects a second
+		// creation by a concurrent attempt instead of letting both mint.
+		pendingDeposit, err = d.client.CreatePendingDeposit(ctx, canton.CreatePendingDepositRequest{
+			Fingerprint: event.Recipient,
+			Amount:      amountStr,
+			EvmTxHash:   event.SourceTxHash,
+			CommandID:   depositCommandID(event.ID),
+		})
+		if err != nil {
+			return "", false, fmt.Errorf("create pending deposit: %w", err)
+		}
+	} else {
+		d.logger.Info("Resuming deposit from existing PendingDeposit",
+			zap.String("source_tx_hash", event.SourceTxHash),
+			zap.String("pending_deposit_cid", pendingDeposit.ContractID))
 	}
 
 	deposit, err := d.client.ProcessDepositAndMint(ctx, canton.ProcessDepositRequest{
@@ -144,6 +156,12 @@ func (d *EthereumDestination) SubmitTransfer(ctx context.Context, event *relayer
 	}
 
 	return txHash.Hex(), false, nil
+}
+
+// depositCommandID is the Ledger API command ID for creating the PendingDeposit
+// of a deposit event (ID "<txHash>-<logIndex>").
+func depositCommandID(eventID string) string {
+	return "relayer-deposit-" + eventID
 }
 
 // bigIntToDecimal converts a wei big.Int to a Daml decimal string with the given decimal places.

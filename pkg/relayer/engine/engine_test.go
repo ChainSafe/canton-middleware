@@ -675,3 +675,83 @@ func TestEngine_RunReconciliation_WouldRevertCountsTowardsMaxRetries(t *testing.
 		t.Fatalf("runReconciliation() failed: %v", err)
 	}
 }
+
+func exhaustedDeposit() *relayer.Transfer {
+	return &relayer.Transfer{
+		ID:           "t1",
+		Direction:    relayer.DirectionEthereumToCanton,
+		SourceTxHash: "0xdeposit",
+		RetryCount:   2,
+		UpdatedAt:    time.Now().Add(-2 * time.Second),
+	}
+}
+
+func TestEngine_RunReconciliation_MintedDepositIsCompletedNotFailed(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 2, RetryDelay: time.Second}
+	transfer := exhaustedDeposit()
+
+	// The last retry's mint committed although the client saw an error.
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{transfer}, nil).Once()
+	expectReload(store, transfer)
+	store.EXPECT().UpdateTransferStatus(ctx, "t1", relayer.TransferStatusCompleted, (*string)(nil), (*string)(nil)).Return(nil).Once()
+
+	cantonClient := relayermocks.NewCantonBridge(t)
+	cantonClient.EXPECT().GetDepositState(ctx, "0xdeposit").Return(&canton.DepositState{Minted: true}, nil).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.cantonClient = cantonClient
+	engine.cantonDest = relayermocks.NewDestination(t)
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
+func TestEngine_RunReconciliation_UnmintedDepositIsMarkedFailed(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 2, RetryDelay: time.Second}
+	transfer := exhaustedDeposit()
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{transfer}, nil).Once()
+	expectReload(store, transfer)
+	store.EXPECT().UpdateTransferStatus(ctx, "t1", relayer.TransferStatusFailed, (*string)(nil), mock.Anything).Return(nil).Once()
+
+	cantonClient := relayermocks.NewCantonBridge(t)
+	cantonClient.EXPECT().GetDepositState(ctx, "0xdeposit").Return(&canton.DepositState{}, nil).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.cantonClient = cantonClient
+	engine.cantonDest = relayermocks.NewDestination(t)
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
+
+func TestEngine_RunReconciliation_DepositStateErrorDefersFailure(t *testing.T) {
+	ctx := context.Background()
+	cfg := &relayer.Config{MaxRetries: 2, RetryDelay: time.Second}
+	transfer := exhaustedDeposit()
+
+	// The outcome is unknown, so nothing is written: the strict store mock fails on a status update.
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionCantonToEthereum).Return([]*relayer.Transfer{}, nil).Once()
+	store.EXPECT().GetPendingTransfers(ctx, relayer.DirectionEthereumToCanton).Return([]*relayer.Transfer{transfer}, nil).Once()
+	expectReload(store, transfer)
+
+	cantonClient := relayermocks.NewCantonBridge(t)
+	cantonClient.EXPECT().GetDepositState(ctx, "0xdeposit").Return(nil, errors.New("ledger unavailable")).Once()
+
+	engine := newReconciliationEngine(cfg, store)
+	engine.cantonClient = cantonClient
+	engine.cantonDest = relayermocks.NewDestination(t)
+
+	if err := engine.runReconciliation(ctx); err != nil {
+		t.Fatalf("runReconciliation() failed: %v", err)
+	}
+}
