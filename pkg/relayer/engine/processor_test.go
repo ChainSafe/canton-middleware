@@ -80,6 +80,37 @@ func TestProcessor_Start_ProcessesEventSuccess(t *testing.T) {
 	}
 }
 
+func TestProcessor_Start_PendingReleaseIsRecorded(t *testing.T) {
+	ctx := context.Background()
+	source := relayermocks.NewSource(t)
+	destination := relayermocks.NewDestination(t)
+	store := relayermocks.NewBridgeStore(t)
+
+	eventCh := make(chan *relayer.Event, 1)
+	errCh := make(chan error)
+	eventCh <- &relayer.Event{ID: "event-5", SourceTxHash: "0xsource"}
+	close(eventCh)
+
+	source.EXPECT().GetChainID().Return(relayer.ChainCanton).Maybe()
+	destination.EXPECT().GetChainID().Return(relayer.ChainEthereum).Maybe()
+	source.EXPECT().StreamEvents(mock.Anything, "0").Return((<-chan *relayer.Event)(eventCh), (<-chan error)(errCh)).Once()
+	store.EXPECT().CreateTransfer(mock.Anything, mock.AnythingOfType("*relayer.Transfer")).Return(true, nil).Once()
+	destination.EXPECT().SubmitTransfer(mock.Anything, mock.AnythingOfType("*relayer.Event")).
+		Return("0xrelease", false, errors.New("release not mined yet")).Once()
+	store.EXPECT().UpdateTransferStatus(
+		mock.Anything,
+		"event-5",
+		relayer.TransferStatusPending,
+		mock.MatchedBy(func(v *string) bool { return v != nil && *v == "0xrelease" }),
+		mock.MatchedBy(func(v *string) bool { return v != nil && strings.Contains(*v, "not mined yet") }),
+	).Return(nil).Once()
+
+	processor := engine.NewProcessor(source, destination, store, engine.NewNopMetrics(), zap.NewNop(), "processor_test", relayer.DirectionCantonToEthereum)
+	if err := processor.Start(ctx, "0"); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+}
+
 func TestProcessor_Start_CheckpointPersistsOffsetWithoutProcessing(t *testing.T) {
 	ctx := context.Background()
 	source := relayermocks.NewSource(t)
@@ -172,7 +203,7 @@ func TestProcessor_Start_SubmitErrorKeepsTransferPending(t *testing.T) {
 	store.EXPECT().CreateTransfer(ctx, mock.AnythingOfType("*relayer.Transfer")).Return(true, nil).Once()
 	destination.EXPECT().SubmitTransfer(ctx, mock.AnythingOfType("*relayer.Event")).Return("", false, errors.New("submit failed")).Once()
 	store.EXPECT().UpdateTransferStatus(
-		ctx,
+		mock.Anything,
 		"event-4",
 		relayer.TransferStatusPending,
 		(*string)(nil),
