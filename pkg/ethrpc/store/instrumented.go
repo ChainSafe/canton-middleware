@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/chainsafe/canton-middleware/pkg/ethrpc"
 
@@ -141,14 +142,13 @@ func (s *InstrumentedStore) GetEvmLogsByTxHash(ctx context.Context, txHash []byt
 	return logs, err
 }
 
-func (s *InstrumentedStore) GetEvmLogs(
-	ctx context.Context, address []byte, topic0 []byte, fromBlock, toBlock uint64,
-) ([]*ethrpc.EvmLog, error) {
+func (s *InstrumentedStore) GetEvmLogs(ctx context.Context, filter *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error) {
 	timer := prometheus.NewTimer(s.metrics.ObserveQueryDuration(OpGetEvmLogs))
 	defer timer.ObserveDuration()
 
-	logs, err := s.inner.GetEvmLogs(ctx, address, topic0, fromBlock, toBlock)
-	if err != nil {
+	logs, err := s.inner.GetEvmLogs(ctx, filter)
+	// An over-broad query is the caller's error, not a store failure.
+	if err != nil && !errors.Is(err, ethrpc.ErrTooManyLogs) {
 		s.metrics.IncErrors(OpGetEvmLogs)
 	}
 	return logs, err
