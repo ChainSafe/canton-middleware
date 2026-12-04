@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math/big"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,6 +141,68 @@ func TestEngine_Start_RestartsCantonProcessorOnUnexpectedStreamClose(t *testing.
 	}
 
 	t.Fatalf("expected canton stream restart, StreamWithdrawalEvents called %d times", streamCalls.Load())
+}
+
+func TestEngine_Start_RestartsEthereumProcessorFromPersistedOffset(t *testing.T) {
+	ctx := context.Background()
+	cfg := newEngineConfig()
+
+	store := relayermocks.NewBridgeStore(t)
+	store.EXPECT().GetChainState(mock.Anything, relayer.ChainCanton).
+		Return(&relayer.ChainState{ChainID: relayer.ChainCanton, Offset: "10"}, nil).Once()
+	store.EXPECT().GetChainState(mock.Anything, relayer.ChainEthereum).
+		Return(&relayer.ChainState{ChainID: relayer.ChainEthereum, LastBlock: 20}, nil).Once()
+	// The checkpoint at block 25 is persisted; the deposit at block 30 cannot be recorded.
+	store.EXPECT().SetChainState(mock.Anything, relayer.ChainEthereum, uint64(25), "25").Return(nil).Once()
+	store.EXPECT().CreateTransfer(mock.Anything, mock.AnythingOfType("*relayer.Transfer")).
+		Return(false, errors.New("db down")).Once()
+
+	cantonClient := relayermocks.NewCantonBridge(t)
+	cantonClient.EXPECT().GetLatestLedgerOffset(mock.Anything).Return(int64(100), nil).Maybe()
+	cantonClient.EXPECT().StreamWithdrawalEvents(mock.Anything, "10").Return(make(chan *canton.WithdrawalEvent)).Maybe()
+
+	firstWatchCanceled := make(chan struct{})
+	restartedFrom := make(chan uint64, 1)
+	var watchCalls atomic.Int32
+	ethClient := relayermocks.NewEthereumBridgeClient(t)
+	ethClient.EXPECT().WatchDepositEvents(mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(ctx context.Context, fromBlock uint64, handler func(*ethereum.DepositEvent) error) error {
+			if watchCalls.Add(1) == 1 {
+				_ = handler(&ethereum.DepositEvent{BlockNumber: 25, Checkpoint: true})
+				_ = handler(&ethereum.DepositEvent{BlockNumber: 30, Amount: big.NewInt(1), Nonce: big.NewInt(0)})
+				<-ctx.Done()
+				close(firstWatchCanceled)
+				return ctx.Err()
+			}
+			restartedFrom <- fromBlock
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	ethClient.EXPECT().GetLatestBlockNumber(mock.Anything).Return(uint64(30), nil).Maybe()
+	ethClient.EXPECT().GetLastScannedBlock().Return(uint64(25)).Maybe()
+
+	engine := NewEngine(cfg, cantonClient, ethClient, store, NewNopMetrics(), zap.NewNop())
+	if err := engine.Start(ctx); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	defer engine.Stop()
+
+	// The processor stops on the unrecorded deposit and cancels its source.
+	select {
+	case <-firstWatchCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stopped processor did not cancel its source")
+	}
+
+	// The restart resumes after the last persisted block, so block 30 is scanned again.
+	select {
+	case from := <-restartedFrom:
+		if from != 25 {
+			t.Fatalf("restarted from block %d, want 25", from)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ethereum processor was not restarted")
+	}
 }
 
 func TestEngine_RunReconciliation_CantonPendingQueryError(t *testing.T) {
