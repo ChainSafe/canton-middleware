@@ -19,6 +19,9 @@ import (
 
 const decimalPlaces = 18
 
+// cantonDecimalPlaces is the scale of Daml's Decimal (Numeric 10).
+const cantonDecimalPlaces = 10
+
 // CantonDestination implements Destination for the Canton ledger.
 type CantonDestination struct {
 	client  canton.Bridge
@@ -139,7 +142,9 @@ func (d *EthereumDestination) SubmitTransfer(ctx context.Context, event *relayer
 
 // bigIntToDecimal converts a wei big.Int to a Daml decimal string with the given decimal places.
 func bigIntToDecimal(amount *big.Int, decimals int32) string {
-	d := decimal.NewFromBigInt(amount, -decimals)
+	// Canton rejects a value with more decimals than Decimal holds, so anything
+	// finer is dropped: that remainder is not minted and stays in the bridge.
+	d := decimal.NewFromBigInt(amount, -decimals).Truncate(cantonDecimalPlaces)
 	return d.String()
 }
 

@@ -214,7 +214,9 @@ User sends tokens to another user via MetaMask.
 
 ### Flow 2: Bridge Deposit (Ethereum → Canton)
 
-User deposits PROMPT tokens from Ethereum to Canton.
+User deposits PROMPT tokens from Ethereum to Canton. Canton's `Decimal` holds 10 decimal places, so the
+relayer mints the deposited amount truncated to 10 decimals. A remainder below 1e-10 PROMPT is not minted
+and stays in the bridge contract.
 
 ```
 ┌──────────┐     ┌──────────┐     ┌─────────┐     ┌──────────┐     ┌────────┐
