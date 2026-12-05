@@ -21,6 +21,8 @@ const (
 	// choiceContextPathFmt is the registrar's per-instruction choice-context
 	// endpoint. The final %s is the action ("accept" or "withdraw").
 	choiceContextPathFmt = "/api/token-standard/v0/registrars/%s/registry/transfer-instruction/v1/%s/choice-contexts/%s"
+	// metadataPathFmt is the registrar's token-metadata endpoint for one instrument.
+	metadataPathFmt = "/api/token-standard/v0/registrars/%s/registry/metadata/v1/instruments/%s"
 )
 
 // RegistryClient calls the Splice Transfer Factory Registry API to discover
@@ -123,6 +125,49 @@ type registryDisclosedContract struct {
 	CreatedEventBlob string          `json:"createdEventBlob"` // base64
 	TemplateID       json.RawMessage `json:"templateId"`
 	SynchronizerID   string          `json:"synchronizerId"`
+}
+
+// InstrumentMetadata is what a registrar publishes about an instrument through the
+// token-standard metadata API. TotalSupply is a decimal string in whole tokens and is
+// empty when the registrar does not publish it.
+type InstrumentMetadata struct {
+	ID              string `json:"id"`
+	TotalSupply     string `json:"totalSupply"`
+	TotalSupplyAsOf string `json:"totalSupplyAsOf"`
+}
+
+// GetInstrumentMetadata fetches the metadata the registrar publishes for an instrument.
+func (rc *RegistryClient) GetInstrumentMetadata(
+	ctx context.Context, registryBaseURL, registrarParty, instrumentID string,
+) (*InstrumentMetadata, error) {
+	reqURL := strings.TrimRight(registryBaseURL, "/") +
+		fmt.Sprintf(metadataPathFmt, url.PathEscape(registrarParty), url.PathEscape(instrumentID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("create metadata request: %w", err)
+	}
+
+	resp, err := rc.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("metadata request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	const maxResponseBytes = 1 << 20 // 1 MB
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read metadata response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("metadata returned %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var md InstrumentMetadata
+	if err := json.Unmarshal(respBody, &md); err != nil {
+		return nil, fmt.Errorf("parse metadata response: %w", err)
+	}
+	return &md, nil
 }
 
 // GetTransferFactory calls the registry to discover the transfer factory for an external token.

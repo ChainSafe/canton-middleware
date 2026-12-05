@@ -40,6 +40,13 @@
 //           "utility.digitalasset.com/receiver-credentials":     {"tag":"AV_List","value":[]} } },
 //       "disclosedContracts": [...] }
 //
+// Metadata endpoint:
+//   GET /api/token-standard/v0/registrars/{registrar}/registry/metadata/v1/instruments/{instrumentId}
+//
+//   Response body:
+//     { "id": "USDCx", "name": "USDCx", "symbol": "USDCx",
+//       "totalSupply": "8136448.420462", "totalSupplyAsOf": "<RFC3339>", "decimals": 10 }
+//
 // These types must stay in sync with pkg/cantonsdk/token/registry_client.go.
 
 package main
@@ -75,7 +82,12 @@ var (
 	// registryPkgID is the utility_registry_v0 package ID — TransferRule and InstrumentConfiguration live here.
 	registryPkgID = flag.String("registry-package-id", "a236e8e22a3b5f199e37d5554e82bafd2df688f901de02b00be3964bdfa8c1ab", "utility_registry_v0 package ID")
 	cacheTTL      = flag.Duration("cache-ttl", 60*time.Second, "Cache TTL for ACS queries (0 = query on every request)")
+	// totalSupply is fixed: the devstack mints in tests, so there is no figure to track.
+	totalSupply = flag.String("total-supply", "8136448.420462", "Total supply published by the metadata endpoint")
 )
+
+// instrumentID is the only instrument this registry serves.
+const instrumentID = "USDCx"
 
 // ─── API types ───────────────────────────────────────────────────────────────
 // These must match the JSON shapes in pkg/cantonsdk/token/registry_client.go.
@@ -160,6 +172,18 @@ type AcceptContextResponse struct {
 // acceptChoiceContextData holds the AnyValue map consumed by TransferInstruction_Accept.
 type acceptChoiceContextData struct {
 	Values map[string]any `json:"values"`
+}
+
+// InstrumentMetadata is the token-standard metadata response for one instrument.
+// Decimals is the precision of Canton's Decimal, as real registries report it,
+// not the token's display decimals.
+type InstrumentMetadata struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Symbol          string `json:"symbol"`
+	TotalSupply     string `json:"totalSupply"`
+	TotalSupplyAsOf string `json:"totalSupplyAsOf"`
+	Decimals        int    `json:"decimals"`
 }
 
 type errorBody struct {
@@ -306,9 +330,10 @@ func (s *server) routeRegistrar(w http.ResponseWriter, r *http.Request) {
 	// Strip the registered prefix; remainder is:
 	//   {registrar}/registry/transfer-instruction/v1/transfer-factory
 	//   {registrar}/registry/transfer-instruction/v1/{cid}/choice-contexts/accept
+	//   {registrar}/registry/metadata/v1/instruments/{instrumentId}
 	remainder := strings.TrimPrefix(r.URL.Path, "/api/token-standard/v0/registrars/")
 	parts := strings.SplitN(remainder, "/", 8)
-	if len(parts) < 5 || parts[1] != "registry" || parts[2] != "transfer-instruction" || parts[3] != "v1" {
+	if len(parts) < 5 || parts[1] != "registry" || parts[3] != "v1" {
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "not found"})
 		return
 	}
@@ -320,16 +345,43 @@ func (s *server) routeRegistrar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	api := parts[2]
 	switch {
-	case len(parts) == 5 && parts[4] == "transfer-factory":
+	case api == "transfer-instruction" && len(parts) == 5 && parts[4] == "transfer-factory":
 		s.handleTransferFactory(w, r)
-	case len(parts) == 7 && parts[5] == "choice-contexts" && (parts[6] == "accept" || parts[6] == "withdraw"):
+	case api == "transfer-instruction" && len(parts) == 7 && parts[5] == "choice-contexts" &&
+		(parts[6] == "accept" || parts[6] == "withdraw"):
 		// Accept (receiver) and Withdraw (sender claim-back) both need the same
 		// instrument-level choice context (TransferRule + InstrumentConfiguration).
 		s.handleAcceptContext(w, r)
+	case api == "metadata" && len(parts) == 6 && parts[4] == "instruments":
+		s.handleInstrumentMetadata(w, r, parts[5])
 	default:
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "not found"})
 	}
+}
+
+// ─── Metadata handler ─────────────────────────────────────────────────────────
+
+// handleInstrumentMetadata implements GET
+// /api/token-standard/v0/registrars/{registrar}/registry/metadata/v1/instruments/{instrumentId}.
+func (*server) handleInstrumentMetadata(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: "method not allowed"})
+		return
+	}
+	if id != instrumentID {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: fmt.Sprintf("instrument %q not found", id)})
+		return
+	}
+	writeJSON(w, http.StatusOK, InstrumentMetadata{
+		ID:              instrumentID,
+		Name:            instrumentID,
+		Symbol:          instrumentID,
+		TotalSupply:     *totalSupply,
+		TotalSupplyAsOf: time.Now().UTC().Format(time.RFC3339),
+		Decimals:        10,
+	})
 }
 
 // ─── Sender-side handler ──────────────────────────────────────────────────────

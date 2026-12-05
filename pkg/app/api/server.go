@@ -223,15 +223,22 @@ func buildIndexerClient(cfg *config.APIServer, reg sharedmetrics.NamespacedRegis
 // buildTokenProvider constructs the token data provider according to the
 // configured mode. canton is the default; indexer reads from the indexer's
 // pre-materialized HTTP API instead of issuing live gRPC ACS scans. The
-// indexer-mode branch reuses the shared client built by buildIndexerClient.
-func buildTokenProvider(cfg *config.APIServer, cantonToken cantontkn.Token, indexerClient indexerclient.Client) (token.Provider, error) {
+// indexer-mode branch reuses the shared client built by buildIndexerClient,
+// and reads the supply of canton.token.external_tokens from their registries.
+func buildTokenProvider(
+	cfg *config.APIServer, cantonToken cantontkn.Token, indexerClient indexerclient.Client, logger *zap.Logger,
+) (token.Provider, error) {
 	if cfg.TokenProvider.Mode != config.TokenProviderIndexer {
 		return tokenprovider.NewCanton(cantonToken), nil
 	}
 	if cfg.TokenProvider.Indexer == nil {
 		return nil, fmt.Errorf("token_provider.indexer config is required when mode is %q", config.TokenProviderIndexer)
 	}
-	return tokenprovider.NewIndexer(indexerClient, cfg.TokenProvider.Indexer.Instruments), nil
+	return tokenprovider.NewIndexer(
+		indexerClient,
+		cfg.TokenProvider.Indexer.Instruments,
+		tokenprovider.WithRegistrySupply(cantontkn.NewRegistryClient(nil), cfg.Canton.Token.ExternalTokens, logger),
+	), nil
 }
 
 type services struct {
@@ -267,7 +274,7 @@ func initServices(
 		topologyCache,
 	)
 
-	tokenDataProvider, err := buildTokenProvider(cfg, cantonClient.Token, indexerClient)
+	tokenDataProvider, err := buildTokenProvider(cfg, cantonClient.Token, indexerClient, logger)
 	if err != nil {
 		return nil, fmt.Errorf("build token provider: %w", err)
 	}
@@ -281,7 +288,7 @@ func initServices(
 	g.Go(func() error { return transferCache.Start(gCtx) })
 	instrumentedCache := transfer.NewInstrumentedCache(transferCache, transfer.NewCacheMetrics(reg))
 
-	tokenService := token.NewTokenService(cfg.Token, tokenDataProvider, userStore, cantonClient.Token)
+	tokenService := token.NewTokenService(cfg.Token, tokenDataProvider, userStore, cantonClient.Token, token.WithLogger(logger))
 
 	if cfg.EthRPC.Enabled {
 		m := ethrpcminer.New(

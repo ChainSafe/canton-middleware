@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/shopspring/decimal"
+	"go.uber.org/zap"
 )
 
 // ERC20 defines the ERC-20 surface exposed by this package.
@@ -62,13 +63,16 @@ func (e *erc20Impl) Decimals(ctx context.Context) uint8 {
 	return uint8(decimals)
 }
 
+// TotalSupply returns zero when the supply is not known; the cause is logged.
 func (e *erc20Impl) TotalSupply(ctx context.Context) big.Int {
 	ts, err := e.svc.getTotalSupply(ctx, e.address)
 	if err != nil {
-		return big.Int{} // Default to zero.
+		e.svc.logger.Warn("Failed to get total supply; returning zero", zap.Stringer("token", e.address), zap.Error(err))
+		return big.Int{}
 	}
 	totalSupply, err := decimalToBigInt(ts, e.Decimals(ctx))
 	if err != nil {
+		e.svc.logger.Warn("Failed to convert total supply; returning zero", zap.Stringer("token", e.address), zap.Error(err))
 		return big.Int{}
 	}
 	return totalSupply

@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 
+	"go.uber.org/zap"
+
 	apperrors "github.com/chainsafe/canton-middleware/pkg/app/errors"
+	cantontoken "github.com/chainsafe/canton-middleware/pkg/cantonsdk/token"
 	indexerclient "github.com/chainsafe/canton-middleware/pkg/indexer/client"
 )
 
@@ -24,21 +27,49 @@ type Indexer struct {
 	// Required because the indexer keys by (admin, id) but the Provider
 	// interface only receives the token symbol.
 	instruments map[string]string
+	// registries maps the admins of instruments issued elsewhere to their
+	// registry; it is empty unless WithRegistrySupply is used.
+	registries     map[string]cantontoken.ExternalTokenConfig
+	registrySupply *registrySupply
+}
+
+// IndexerOption configures an Indexer.
+type IndexerOption func(*Indexer)
+
+// WithRegistrySupply reports the total supply of an instrument whose admin is in
+// registries as the figure that admin publishes through its registry. The
+// participant sees only its own parties' holdings of such an instrument, so the
+// indexer cannot know its supply.
+func WithRegistrySupply(
+	client *cantontoken.RegistryClient, registries map[string]cantontoken.ExternalTokenConfig, logger *zap.Logger,
+) IndexerOption {
+	return func(p *Indexer) {
+		p.registries = registries
+		p.registrySupply = newRegistrySupply(client, logger)
+	}
 }
 
 // NewIndexer creates an Indexer-backed token provider.
 //
 // instruments maps each supported token symbol to its Canton instrument admin
 // party string, e.g. map[string]string{"DEMO": "admin::abc123@domain"}.
-func NewIndexer(client indexerclient.Client, instruments map[string]string) *Indexer {
-	return &Indexer{client: client, instruments: instruments}
+func NewIndexer(client indexerclient.Client, instruments map[string]string, opts ...IndexerOption) *Indexer {
+	p := &Indexer{client: client, instruments: instruments}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
-// GetTotalSupply returns total supply for tokenSymbol via the indexer client.
+// GetTotalSupply returns total supply for tokenSymbol: the figure its admin's
+// registry publishes when one is configured, the indexer's otherwise.
 func (p *Indexer) GetTotalSupply(ctx context.Context, tokenSymbol string) (string, error) {
 	admin, err := p.instrumentAdmin(tokenSymbol)
 	if err != nil {
 		return "0", err
+	}
+	if registry, ok := p.registries[admin]; ok {
+		return p.registrySupply.get(ctx, registry.RegistryURL, admin, tokenSymbol)
 	}
 	return p.client.TotalSupply(ctx, admin, tokenSymbol)
 }

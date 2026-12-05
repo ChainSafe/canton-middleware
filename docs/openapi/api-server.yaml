@@ -893,7 +893,8 @@ paths:
         - `allowance(address,address)` (`0xdd62ed3e`), which always returns zero
 
         Other selectors return an error, and unknown token addresses return `-32602`. Balances and supply are
-        read from the indexer or the ledger, depending on `token_provider.mode`.
+        read from the indexer or the ledger, depending on `token_provider.mode`. In `indexer` mode, the supply
+        of a token issued on another participant is the figure its issuer's registry publishes.
 
         **Transfers (`eth_sendRawTransaction`).** The facade accepts only `transfer(address,uint256)`
         (`0xa9059cbb`) to a configured token address, signed by a whitelisted, registered sender; the sender
