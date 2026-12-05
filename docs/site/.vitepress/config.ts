@@ -75,6 +75,7 @@ export default withMermaid(
             { text: 'M1: Architecture and contracts', link: '/grant/m1' },
             { text: 'M2: Middleware service', link: '/grant/m2' },
             { text: 'M2: MainNet RPC transcript', link: '/grant/m2-rpc-transcript' },
+            { text: 'M4: Bridge and relayer', link: '/grant/m4' },
           ],
         },
       ],
