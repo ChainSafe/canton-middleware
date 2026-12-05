@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.1](https://github.com/ChainSafe/canton-middleware/compare/v0.11.0...v0.11.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ethrpc:** apply eth_getLogs address, topic and blockHash filters ([#402](https://github.com/ChainSafe/canton-middleware/issues/402)) ([a9c3211](https://github.com/ChainSafe/canton-middleware/commit/a9c3211b9676f849b12059e7dba2490d8a8e7633))
+* **relayer:** confirm withdrawal releases ([#421](https://github.com/ChainSafe/canton-middleware/issues/421)) ([cfb13b3](https://github.com/ChainSafe/canton-middleware/commit/cfb13b3289b4febc0c323f12307255d69edaca1d))
+* **relayer:** don't drop events at offset boundaries ([#423](https://github.com/ChainSafe/canton-middleware/issues/423)) ([6050da7](https://github.com/ChainSafe/canton-middleware/commit/6050da79aea8d951e485df70970ef95c8d8fc823))
+* **relayer:** finish half-processed deposits ([#422](https://github.com/ChainSafe/canton-middleware/issues/422)) ([647847f](https://github.com/ChainSafe/canton-middleware/commit/647847f8582b9877d7b310737698ea00312035ba))
+* **relayer:** mint deposits at Canton's precision ([#435](https://github.com/ChainSafe/canton-middleware/issues/435)) ([c47d0df](https://github.com/ChainSafe/canton-middleware/commit/c47d0dfc1d2ab6dd84966f06f87cedebc694d19b))
+
 ## [0.11.0](https://github.com/ChainSafe/canton-middleware/compare/v0.10.0...v0.11.0) (2026-11-25)
 
 
