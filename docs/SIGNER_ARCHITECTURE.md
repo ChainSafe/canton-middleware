@@ -46,9 +46,9 @@ external path refuses a signature whose `SignedBy` does not equal the user's reg
 
 | Seam point | Varies by implementation | Fixed by Canton |
 |---|---|---|
-| Where the private key lives | Postgres ciphertext (custodial), Snap entropy in MetaMask, cloud KMS (PROPOSED) | secp256k1 |
+| Where the private key lives | Postgres ciphertext (custodial), Snap entropy in MetaMask, cloud KMS (PROPOSED) | The key type in the party's topology; secp256k1 for every party this middleware registers (2.4) |
 | Who holds signing authority | Operator, end user, operator-provisioned HSM (PROPOSED) | The party's registered topology key |
-| How the signature is obtained | In-process `SignDER`, wallet JSON-RPC round trip, `kms:Sign` (PROPOSED) | DER, EC_DSA_SHA_256 over sha256(hash) |
+| How the signature is obtained | In-process `SignDER`, wallet JSON-RPC round trip, `kms:Sign` (PROPOSED) | The algorithm of that key; for secp256k1, DER, EC_DSA_SHA_256 over sha256(hash) |
 | Call shape | One server call, or a prepare and execute pair | `PreparedTransaction` returned opaque and replayed unmodified |
 
 **Status, stated plainly.** The custodial signer ships and is the default `key_mode`
@@ -56,7 +56,7 @@ external path refuses a signature whose `SignedBy` does not equal the user's reg
 `/execute`, the accept and withdraw pairs, and `/register/prepare-topology` are all registered
 unconditionally (`pkg/transfer/http.go`, `pkg/user/service/http.go`). Neither path is behind a feature
 flag; selection is per user, by `key_mode`, at registration. The KMS-backed custodial signer and the
-unified `pkg/signer` interface are design only, from `docs/plans/SNAP_KMS_CUSTODY_PROPOSAL.md`. No
+unified `pkg/signer` interface are design only (2.3). No
 `pkg/signer` package exists: `git ls-files pkg/signer` returns nothing, and the tree contains no
 `SignDigest` method and no KMS client.
 
@@ -180,13 +180,31 @@ NOT IMPLEMENTED
                                                 users.kms_key_id replaces canton_private_key_encrypted
 ```
 
-**The intended shape** is set out in `docs/plans/SNAP_KMS_CUSTODY_PROPOSAL.md`: a `Signer` interface
+**The intended shape** is a `Signer` interface
 returning a DER signature from a key reference and a digest, with `LocalSigner` wrapping the current
 keystore for migration and `KMSSigner` calling AWS KMS with `MessageType=DIGEST` and low-S normalization
 applied afterward. Provisioning would replace `canton_private_key_encrypted` with a `kms_key_id`, and the
 backend would be selected by config at the point where the cipher is built today. None of this is code.
 Treat it as the design that discharges the rotation and blast radius problems named in 2.1, not as a
-capability any operator can turn on.
+capability any operator can turn on. A smaller step, KMS-backed encryption of the existing custodial key
+blobs, is tracked in [#390](https://github.com/ChainSafe/canton-middleware/issues/390).
+
+### 2.4 Deviations from the proposal
+
+The grant proposal ([#453](https://github.com/canton-foundation/canton-dev-fund/pull/453)) described Ed25519
+signing and a BIP-44 derivation path. The implementation differs in three deliberate ways.
+
+**secp256k1, not Ed25519.** Canton would have accepted Ed25519: the Ledger API's `SigningKeySpec` lists
+Curve25519, P-256, P-384 and secp256k1 (`pkg/cantonsdk/lapi/v2/crypto.pb.go`). This middleware uses secp256k1
+with `EC_DSA_SHA_256` and DER signatures on every path. That gives one key type and one signing routine,
+shared by the custodial signer, the Snap, the Go SDK and the cross-language test vectors.
+
+**`snap_getEntropy`, not `m/44'/60'/1'/0/0`.** The Snap derives its key from Snap-scoped entropy (2.2), which
+can't be linked to the user's wallet accounts. Restoring the same secret recovery phrase still recovers the
+same Canton party.
+
+**The custody checklist asks for the party's key type.** The proposal's "Ed25519 support" item becomes
+"supports the key type the party is registered with", which is secp256k1 today (7.3).
 
 ---
 
@@ -676,9 +694,9 @@ key_mode=custodial". The mode does not select which flow is faster. It selects w
 
 ### 7.3 Institutional evaluation framework
 
-**The first filter is technical, and it eliminates most Ethereum-oriented providers.** Canton signs with
-`SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256` over `SIGNING_KEY_SPEC_EC_SECP256K1`, submitted as
-`SIGNATURE_FORMAT_DER`. The contract is `SignDER(message []byte) ([]byte, error)` in
+**The first filter is technical, and it eliminates most Ethereum-oriented providers.** The parties this
+middleware registers sign with `SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256` over `SIGNING_KEY_SPEC_EC_SECP256K1`,
+submitted as `SIGNATURE_FORMAT_DER` (2.4). The contract is `SignDER(message []byte) ([]byte, error)` in
 `pkg/cantonsdk/token/types.go`, and what it signs is sha256 of the hash returned by `PrepareSubmission`.
 Nothing in that path is an EVM transaction, so a provider that only signs Ethereum-style transactions, with
 its own hashing over an RLP or typed envelope, cannot serve this interface. Raw secp256k1 digest signing
