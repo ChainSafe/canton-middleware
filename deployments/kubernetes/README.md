@@ -163,6 +163,23 @@ pin an exact build rather than a tag, add `digest: sha256:…` to each entry.
 - **Config changes:** ConfigMap names carry a hash of their content, so editing a config file and applying
   again rolls the Deployment that mounts it.
 
+## Check the indexer against the ledger
+
+The indexer image includes `indexer-reconcile`. It sums the active holdings on the participant per party and
+instrument, then compares them with the indexer's balances and, for CIP-56 tokens, its total supply. It reads
+the indexer's own config, so it uses the same participant and credentials, and nothing leaves the pod:
+
+```bash
+kubectl -n canton-middleware exec deploy/canton-indexer -- /app/indexer-reconcile -config /app/config.yaml
+```
+
+- **Exit codes.** 0 means everything matches, 1 means a mismatch, 2 means an error.
+- **Retries.** The indexer follows the ledger asynchronously, so a difference is retried (`-attempts`,
+  `-interval`) before it's reported.
+- **Output.** Party ids are shortened unless you pass `-full-ids`. `-json` prints the full report.
+- **USDCx-style registry instruments.** Balances are checked against unlocked holdings. Total supply isn't
+  tracked by the indexer, so it's shown but not compared.
+
 ## Notes
 
 - **One replica each.** The manifests run one replica of each service. The indexer and relayer use the

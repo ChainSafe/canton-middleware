@@ -351,6 +351,43 @@ func (c *Client) GetActiveContractsByInterface(
 	return c.collectActiveContracts(stream)
 }
 
+// GetActiveContractsForAnyParty returns the active contracts of the given templates across
+// every party the participant hosts. The auth token needs CanReadAsAnyParty rights.
+func (c *Client) GetActiveContractsForAnyParty(
+	ctx context.Context,
+	activeAtOffset int64,
+	templateIDs ...*lapiv2.Identifier,
+) ([]*lapiv2.CreatedEvent, error) {
+	if activeAtOffset == 0 {
+		return nil, fmt.Errorf("ledger is empty, no contracts exist")
+	}
+	if len(templateIDs) == 0 {
+		return nil, fmt.Errorf("at least one template is required")
+	}
+
+	filters := &lapiv2.Filters{}
+	for _, tid := range templateIDs {
+		filters.Cumulative = append(filters.Cumulative, &lapiv2.CumulativeFilter{
+			IdentifierFilter: &lapiv2.CumulativeFilter_TemplateFilter{
+				TemplateFilter: &lapiv2.TemplateFilter{TemplateId: tid},
+			},
+		})
+	}
+
+	stream, err := c.state.GetActiveContracts(c.AuthContext(ctx), &lapiv2.GetActiveContractsRequest{
+		ActiveAtOffset: activeAtOffset,
+		EventFormat: &lapiv2.EventFormat{
+			FiltersForAnyParty: filters,
+			Verbose:            true,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get active contracts for any party: %w", err)
+	}
+
+	return c.collectActiveContracts(stream)
+}
+
 func (*Client) collectActiveContracts(stream lapiv2.StateService_GetActiveContractsClient) ([]*lapiv2.CreatedEvent, error) {
 	var out []*lapiv2.CreatedEvent
 	for {
