@@ -10,6 +10,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/shopspring/decimal"
+
+	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 )
 
 // ERC20 defines the ERC-20 surface exposed by this package.
@@ -87,7 +89,12 @@ func (e *erc20Impl) BalanceOf(ctx context.Context, address common.Address) big.I
 }
 
 func (e *erc20Impl) TransferFrom(ctx context.Context, idempotencyKey string, from, to common.Address, amount big.Int) (string, error) {
-	return e.svc.transfer(ctx, idempotencyKey, e.address, from, to, bigIntToDecimal(amount, e.Decimals(ctx)))
+	decimals := e.Decimals(ctx)
+	// A client error, so the ethrpc submitter fails the transfer instead of retrying it.
+	if err := CheckCantonPrecision(&amount, decimals); err != nil {
+		return "", apperr.BadRequestError(err, err.Error())
+	}
+	return e.svc.transfer(ctx, idempotencyKey, e.address, from, to, bigIntToDecimal(amount, decimals))
 }
 
 func (erc20Impl) Approve(_ context.Context, _ common.Address, _ big.Int) error {
