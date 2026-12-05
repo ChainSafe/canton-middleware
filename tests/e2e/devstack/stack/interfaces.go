@@ -297,6 +297,10 @@ type Indexer interface {
 	// the token identified by admin and id.
 	GetBalanceForToken(ctx context.Context, admin, id string, page, limit int) (*indexer.Page[*indexer.Balance], error)
 
+	// ListHoldings returns the active holdings of partyID. Empty admin or id
+	// means no filter on that field.
+	ListHoldings(ctx context.Context, partyID, admin, id string, page, limit int) (*indexer.Page[*indexer.Holding], error)
+
 	// GetEvent returns a single indexed event by its Canton contract ID.
 	GetEvent(ctx context.Context, contractID string) (*indexer.ParsedEvent, error)
 

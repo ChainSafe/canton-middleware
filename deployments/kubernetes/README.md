@@ -167,8 +167,8 @@ pin an exact build rather than a tag, add `digest: sha256:…` to each entry.
 
 - **One replica each.** The manifests run one replica of each service. The indexer and relayer use the
   `Recreate` strategy, so two copies never process the same ledger or Ethereum events at once.
-- **Unauthenticated internal APIs.** The indexer's `/indexer/v1/admin` routes return balances, transfers and
-  events for every party, and the relayer serves its transfer list without authentication.
+- **Unauthenticated internal APIs.** The indexer's `/indexer/v1/admin` routes return balances, holdings,
+  transfers and events for every party, and the relayer serves its transfer list without authentication.
   `networkpolicy.yaml` keeps them away from other pods. Don't expose either service outside the cluster.
 - **`/admin` on the Ingress.** The Ingress routes every path to the API server, including
   `/admin/whitelist`. It requires `ADMIN_API_KEY`, but you can also block `/admin` at your ingress

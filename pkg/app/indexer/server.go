@@ -123,7 +123,8 @@ func (s *Server) Run() error {
 	transferDecode := engine.NewTokenTransferDecoder(filterMode, instruments, logger)
 	offerDecode := engine.NewOfferDecoder(cfg.Indexer.UtilityRegistryPackageID, engineMetrics, logger)
 	holdingDecode := engine.NewHoldingDecoder(cfg.Indexer.UtilityRegistryHoldingPackageID, logger)
-	decode := engine.NewMultiDecoder(transferDecode, offerDecode, holdingDecode)
+	cip56HoldingDecode := engine.NewCIP56HoldingDecoder(filterMode, instruments)
+	decode := engine.NewMultiDecoder(transferDecode, offerDecode, holdingDecode, cip56HoldingDecode)
 	fetcher := engine.NewFetcher(streamClient, templateIDs, decode, logger)
 	rawStore := indexerstore.NewStore(db)
 	store := indexerstore.NewInstrumentedStore(rawStore, storeMetrics)
@@ -189,13 +190,17 @@ func (s *Server) registerServers(g *errgroup.Group, gCtx context.Context, router
 }
 
 // indexerTemplateIDs builds the streaming template-ID list the fetcher subscribes
-// to. CIP-56 TokenTransferEvent is always included; Utility.Registry TransferOffer
-// and Holding are appended when their package IDs are configured.
+// to. CIP-56 TokenTransferEvent and CIP56Holding are always included; Utility.Registry
+// TransferOffer and Holding are appended when their package IDs are configured.
 func indexerTemplateIDs(cfg *indexer.Config) []streaming.TemplateID {
 	ids := []streaming.TemplateID{{
 		PackageID:  cfg.CIP56PackageID,
 		ModuleName: "CIP56.Events",
 		EntityName: "TokenTransferEvent",
+	}, {
+		PackageID:  cfg.CIP56PackageID,
+		ModuleName: "CIP56.Token",
+		EntityName: "CIP56Holding",
 	}}
 	if cfg.UtilityRegistryPackageID != "" {
 		ids = append(ids, streaming.TemplateID{

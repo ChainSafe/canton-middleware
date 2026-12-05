@@ -502,6 +502,68 @@ func (_c *Service_ListBalancesForToken_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// ListHoldings provides a mock function with given fields: ctx, partyID, admin, id, p
+func (_m *Service) ListHoldings(ctx context.Context, partyID string, admin string, id string, p indexer.Pagination) (*indexer.Page[*indexer.Holding], error) {
+	ret := _m.Called(ctx, partyID, admin, id, p)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListHoldings")
+	}
+
+	var r0 *indexer.Page[*indexer.Holding]
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, indexer.Pagination) (*indexer.Page[*indexer.Holding], error)); ok {
+		return rf(ctx, partyID, admin, id, p)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, indexer.Pagination) *indexer.Page[*indexer.Holding]); ok {
+		r0 = rf(ctx, partyID, admin, id, p)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*indexer.Page[*indexer.Holding])
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, indexer.Pagination) error); ok {
+		r1 = rf(ctx, partyID, admin, id, p)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// Service_ListHoldings_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListHoldings'
+type Service_ListHoldings_Call struct {
+	*mock.Call
+}
+
+// ListHoldings is a helper method to define mock.On call
+//   - ctx context.Context
+//   - partyID string
+//   - admin string
+//   - id string
+//   - p indexer.Pagination
+func (_e *Service_Expecter) ListHoldings(ctx interface{}, partyID interface{}, admin interface{}, id interface{}, p interface{}) *Service_ListHoldings_Call {
+	return &Service_ListHoldings_Call{Call: _e.mock.On("ListHoldings", ctx, partyID, admin, id, p)}
+}
+
+func (_c *Service_ListHoldings_Call) Run(run func(ctx context.Context, partyID string, admin string, id string, p indexer.Pagination)) *Service_ListHoldings_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(indexer.Pagination))
+	})
+	return _c
+}
+
+func (_c *Service_ListHoldings_Call) Return(_a0 *indexer.Page[*indexer.Holding], _a1 error) *Service_ListHoldings_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *Service_ListHoldings_Call) RunAndReturn(run func(context.Context, string, string, string, indexer.Pagination) (*indexer.Page[*indexer.Holding], error)) *Service_ListHoldings_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListPartyEvents provides a mock function with given fields: ctx, partyID, f, p
 func (_m *Service) ListPartyEvents(ctx context.Context, partyID string, f indexer.EventFilter, p indexer.Pagination) (*indexer.Page[*indexer.ParsedEvent], error) {
 	ret := _m.Called(ctx, partyID, f, p)

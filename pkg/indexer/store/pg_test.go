@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,7 +25,8 @@ func setupIndexerStore(t *testing.T) (context.Context, *PGStore) {
 	db, cleanup := pgutil.SetupTestDB(t)
 	t.Cleanup(cleanup)
 
-	if err := mghelper.CreateSchema(ctx, db, &EventDao{}, &TokenDao{}, &BalanceDao{}, &OffsetDao{}, &TransferDao{}); err != nil {
+	if err := mghelper.CreateSchema(ctx, db,
+		&EventDao{}, &TokenDao{}, &BalanceDao{}, &OffsetDao{}, &TransferDao{}, &HoldingDao{}); err != nil {
 		t.Fatalf("failed to create schema: %v", err)
 	}
 	// Mirror migration 7: a status index plus composite (party, created_at)
@@ -50,6 +52,9 @@ func setupIndexerStore(t *testing.T) (context.Context, *PGStore) {
 	}
 	if err := mghelper.CreateModelIndexes(ctx, db, &BalanceDao{}, "party_id"); err != nil {
 		t.Fatalf("failed to create balance indexes: %v", err)
+	}
+	if err := mghelper.CreateModelIndexes(ctx, db, &HoldingDao{}, "owner", "instrument_admin", "instrument_id"); err != nil {
+		t.Fatalf("failed to create holding indexes: %v", err)
 	}
 
 	return ctx, NewStore(db)
@@ -965,5 +970,106 @@ func TestListPendingTransfers(t *testing.T) {
 	}
 	if total != 1 || len(got) != 1 || got[0].ContractID != "p-live" {
 		t.Fatalf("expected only p-live pending, got total=%d %+v", total, got)
+	}
+}
+
+// ── Holdings ─────────────────────────────────────────────────────────────────
+
+func makeHolding(contractID, owner, admin, id, amount string, offset int64, locked bool) *indexer.HoldingChange {
+	return &indexer.HoldingChange{
+		ContractID:      contractID,
+		Owner:           owner,
+		InstrumentAdmin: admin,
+		InstrumentID:    id,
+		Amount:          amount,
+		LedgerOffset:    offset,
+		Locked:          locked,
+	}
+}
+
+func TestPGStore_InsertTakeHolding(t *testing.T) {
+	ctx, s := setupIndexerStore(t)
+
+	h := makeHolding("h-1", "alice", "admin-1", "DEMO", "40", 7, true)
+	if err := s.InsertHolding(ctx, h); err != nil {
+		t.Fatalf("InsertHolding failed: %v", err)
+	}
+	// A replayed CREATED event must not overwrite the stored row.
+	if err := s.InsertHolding(ctx, makeHolding("h-1", "alice", "admin-1", "DEMO", "999", 8, false)); err != nil {
+		t.Fatalf("replayed InsertHolding failed: %v", err)
+	}
+
+	got, ok, err := s.TakeHolding(ctx, "h-1")
+	if err != nil || !ok {
+		t.Fatalf("TakeHolding: want ok=true err=nil, got ok=%v err=%v", ok, err)
+	}
+	if got != *h {
+		t.Fatalf("TakeHolding returned %+v, want %+v", got, *h)
+	}
+
+	if _, ok, err = s.TakeHolding(ctx, "h-1"); err != nil || ok {
+		t.Fatalf("second TakeHolding: want ok=false err=nil, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestPGStore_ListHoldings(t *testing.T) {
+	ctx, s := setupIndexerStore(t)
+
+	seed := []*indexer.HoldingChange{
+		makeHolding("h-b", "alice", "admin-1", "DEMO", "10", 5, false),
+		makeHolding("h-a", "alice", "admin-1", "DEMO", "20", 5, false),
+		makeHolding("h-c", "alice", "admin-1", "DEMO", "30", 9, true),
+		makeHolding("h-d", "alice", "admin-2", "USDCx", "1.5", 3, false),
+		makeHolding("h-e", "bob", "admin-1", "DEMO", "7", 4, false),
+	}
+	for _, h := range seed {
+		if err := s.InsertHolding(ctx, h); err != nil {
+			t.Fatalf("seed holding %s failed: %v", h.ContractID, err)
+		}
+	}
+
+	all := indexer.Pagination{Page: 1, Limit: 50}
+	cases := []struct {
+		name             string
+		party, admin, id string
+		p                indexer.Pagination
+		wantTotal        int64
+		want             []string
+	}{
+		{"party, ordered by instrument then offset then contract", "alice", "", "", all, 4, []string{"h-a", "h-b", "h-c", "h-d"}},
+		{"one instrument", "alice", "admin-1", "DEMO", all, 3, []string{"h-a", "h-b", "h-c"}},
+		{"admin only", "alice", "admin-2", "", all, 1, []string{"h-d"}},
+		{"id only", "alice", "", "USDCx", all, 1, []string{"h-d"}},
+		{"second page", "alice", "", "", indexer.Pagination{Page: 2, Limit: 3}, 4, []string{"h-d"}},
+		{"other party", "bob", "", "", all, 1, []string{"h-e"}},
+		{"unknown party", "carol", "", "", all, 0, []string{}},
+	}
+	for _, tc := range cases {
+		got, total, err := s.ListHoldings(ctx, tc.party, tc.admin, tc.id, tc.p)
+		if err != nil {
+			t.Fatalf("%s: ListHoldings failed: %v", tc.name, err)
+		}
+		if got == nil {
+			t.Fatalf("%s: want a non-nil slice so the API serves [] rather than null", tc.name)
+		}
+		ids := make([]string, len(got))
+		for i, h := range got {
+			ids[i] = h.ContractID
+		}
+		if total != tc.wantTotal || !slices.Equal(ids, tc.want) {
+			t.Fatalf("%s: got total=%d ids=%v, want total=%d ids=%v", tc.name, total, ids, tc.wantTotal, tc.want)
+		}
+	}
+
+	got, _, err := s.ListHoldings(ctx, "alice", "admin-1", "DEMO", indexer.Pagination{Page: 3, Limit: 1})
+	if err != nil {
+		t.Fatalf("ListHoldings(page 3) failed: %v", err)
+	}
+	want := indexer.Holding{
+		ContractID: "h-c", PartyID: "alice", InstrumentAdmin: "admin-1", InstrumentID: "DEMO",
+		Amount: "30", Locked: true, LedgerOffset: 9,
+	}
+	if len(got) != 1 || *got[0] != want {
+		t.Fatalf("ListHoldings(page 3) returned %+v, want [%+v]", got, want)
 	}
 }

@@ -131,7 +131,8 @@ type ParsedEvent struct {
 	EffectiveTime time.Time `json:"effective_time"` // Ledger transaction effective time
 }
 
-// HoldingChange is a Utility.Registry.Holding.V0.Holding lifecycle event.
+// HoldingChange is a holding contract lifecycle event. The rest of this comment
+// describes Utility.Registry.Holding.V0.Holding events (Kind HoldingKindRegistry).
 // Each CREATED event becomes a synthetic MINT-style balance increment for the owner;
 // each ARCHIVED event becomes the symmetric decrement (looked up from the store using
 // ContractID since archive events carry no field payload). Unlike CIP-56 — which emits
@@ -139,6 +140,9 @@ type ParsedEvent struct {
 // event template, so the indexer derives balance deltas from the Holding contracts
 // themselves to keep indexer_balances consistent for USDCx and similar instruments.
 type HoldingChange struct {
+	// Kind is the holding template the event belongs to; the zero value is a
+	// Utility.Registry holding. It is not stored.
+	Kind         HoldingKind
 	ContractID   string
 	IsArchived   bool
 	LedgerOffset int64
@@ -155,6 +159,28 @@ type HoldingChange struct {
 	// offered amount as deducted from offer creation until accept or claim-back.
 	// Only meaningful for CREATED events.
 	Locked bool
+}
+
+// HoldingKind tells which holding template a HoldingChange came from.
+type HoldingKind int
+
+const (
+	// HoldingKindRegistry is a Utility.Registry holding. Balances are derived from it.
+	HoldingKindRegistry HoldingKind = iota
+	// HoldingKindCIP56 is a CIP56Holding. It is stored for the holdings view only:
+	// CIP-56 balances come from TokenTransferEvents.
+	HoldingKindCIP56
+)
+
+// Holding is an active holding contract as stored by the indexer.
+type Holding struct {
+	ContractID      string `json:"contract_id"`
+	PartyID         string `json:"party_id"` // the holding's owner
+	InstrumentAdmin string `json:"instrument_admin"`
+	InstrumentID    string `json:"instrument_id"`
+	Amount          string `json:"amount"`
+	Locked          bool   `json:"locked"`
+	LedgerOffset    int64  `json:"ledger_offset"` // offset of the creating transaction
 }
 
 // Token represents a CIP56 token deployment, uniquely identified by {InstrumentAdmin, InstrumentID}.

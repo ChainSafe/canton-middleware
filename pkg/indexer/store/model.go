@@ -63,9 +63,10 @@ type OffsetDao struct {
 }
 
 // HoldingDao maps to the 'indexer_holdings' table.
-// One row per active Utility.Registry.Holding.V0.Holding contract. Inserted on
-// CREATED events and deleted on ARCHIVED events; the stored amount is needed at
-// archive time to decrement balances since archive events carry only contract_id.
+// One row per active holding contract: unlocked Utility.Registry.Holding.V0.Holding
+// contracts and every CIP56Holding. Inserted on CREATED events and deleted on
+// ARCHIVED events; the stored amount is needed at archive time to decrement
+// Utility.Registry balances since archive events carry only contract_id.
 type HoldingDao struct {
 	bun.BaseModel   `bun:"table:indexer_holdings"`
 	ContractID      string `bun:",pk,type:varchar(255)"`
@@ -74,6 +75,7 @@ type HoldingDao struct {
 	InstrumentID    string `bun:",notnull,type:varchar(255)"`
 	Amount          string `bun:",notnull,type:text"`
 	LedgerOffset    int64  `bun:",notnull"`
+	Locked          bool   `bun:",notnull,default:false"`
 }
 
 // TransferDao maps to the 'indexer_transfers' table — the generalized transfer
@@ -157,6 +159,18 @@ func fromBalanceDao(d *BalanceDao) *indexer.Balance {
 		InstrumentAdmin: d.InstrumentAdmin,
 		InstrumentID:    d.InstrumentID,
 		Amount:          d.Amount,
+	}
+}
+
+func fromHoldingDao(d *HoldingDao) *indexer.Holding {
+	return &indexer.Holding{
+		ContractID:      d.ContractID,
+		PartyID:         d.Owner,
+		InstrumentAdmin: d.InstrumentAdmin,
+		InstrumentID:    d.InstrumentID,
+		Amount:          d.Amount,
+		Locked:          d.Locked,
+		LedgerOffset:    d.LedgerOffset,
 	}
 }
 

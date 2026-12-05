@@ -217,7 +217,7 @@ func (s *PGStore) ApplyBalanceDelta(ctx context.Context, partyID, instrumentAdmi
 
 // ─── holding methods ────────────────────────────────────────────────────────
 
-// InsertHolding records an active Utility.Registry.Holding contract.
+// InsertHolding records an active holding contract.
 // Idempotent by ContractID — replayed CREATED events return no error.
 func (s *PGStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) error {
 	dao := &HoldingDao{
@@ -227,6 +227,7 @@ func (s *PGStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) e
 		InstrumentID:    h.InstrumentID,
 		Amount:          h.Amount,
 		LedgerOffset:    h.LedgerOffset,
+		Locked:          h.Locked,
 	}
 	_, err := s.db.NewInsert().
 		Model(dao).
@@ -266,6 +267,7 @@ func (s *PGStore) TakeHolding(ctx context.Context, contractID string) (h indexer
 		InstrumentID:    dao.InstrumentID,
 		Amount:          dao.Amount,
 		LedgerOffset:    dao.LedgerOffset,
+		Locked:          dao.Locked,
 	}, true, nil
 }
 
@@ -504,6 +506,39 @@ func (s *PGStore) ListBalancesForParty(ctx context.Context, partyID string, p in
 		balances[i] = fromBalanceDao(&daos[i])
 	}
 	return balances, int64(total), nil
+}
+
+// ListHoldings returns a paginated list of a party's active holdings. Empty admin
+// or id means no filter on that field.
+func (s *PGStore) ListHoldings(
+	ctx context.Context, partyID, admin, id string, p indexer.Pagination,
+) ([]*indexer.Holding, int64, error) {
+	var daos []HoldingDao
+	var total int
+	err := s.runReadTx(ctx, func(ctx context.Context, db bun.IDB) error {
+		q := db.NewSelect().Model(&daos).
+			Where("owner = ?", partyID).
+			OrderExpr("instrument_admin ASC, instrument_id ASC, ledger_offset ASC, contract_id ASC")
+		if admin != "" {
+			q = q.Where("instrument_admin = ?", admin)
+		}
+		if id != "" {
+			q = q.Where("instrument_id = ?", id)
+		}
+		var err error
+		if total, err = q.Count(ctx); err != nil {
+			return fmt.Errorf("count: %w", err)
+		}
+		return q.Limit(p.Limit).Offset((p.Page - 1) * p.Limit).Scan(ctx)
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list holdings: %w", err)
+	}
+	holdings := make([]*indexer.Holding, len(daos))
+	for i := range daos {
+		holdings[i] = fromHoldingDao(&daos[i])
+	}
+	return holdings, int64(total), nil
 }
 
 // ListBalancesForToken returns a paginated list of all holders of a given token.
