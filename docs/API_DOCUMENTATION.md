@@ -440,8 +440,14 @@ elsewhere, such as USDCx, the participant sees only its own users' holdings, so 
 that is Canton's privacy model doing its job. With `token_provider.mode: indexer`, the API server
 instead relays the figure the instrument admin publishes through its registry's token-standard metadata
 API (`canton.token.external_tokens`), scaled to the token's configured decimals. The figure is cached for
-a minute and is as recent as the registry's own `totalSupplyAsOf`. `totalSupply` reads zero while no
-figure is available: before the registry has answered once, if it publishes none, or in `canton` mode.
+an hour, so it can trail the registry's own `totalSupplyAsOf` by that long. After that it is read again,
+which holds a call for at most three seconds, and if that read fails the last figure read keeps being
+served. In `canton` mode such a token still reads zero.
+
+**`totalSupply` returns a JSON-RPC error (`-32000`), not zero, when the supply cannot be read.** That is
+the case for any token while its source is failing, and for a token issued elsewhere until its registry
+has answered once, if the registry publishes no supply, or if no registry is configured for its admin.
+A token this deployment issues that has never been minted reads zero.
 
 ### 5.4 Authentication
 
