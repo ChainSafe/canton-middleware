@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,28 @@ func TestChunkRange(t *testing.T) {
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("chunkRange(%d,%d,%d) = %v, want %v",
 					tt.start, tt.end, tt.maxRange, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSearchFloor(t *testing.T) {
+	tests := []struct {
+		name       string
+		head       uint64
+		startBlock int64
+		window     uint64
+		want       uint64
+	}{
+		{name: "window below head", head: 50_000, window: 10_000, want: 40_000},
+		{name: "start block above window", head: 50_000, startBlock: 45_000, window: 10_000, want: 45_000},
+		{name: "head inside window", head: 5_000, window: 10_000, want: 0},
+		{name: "head inside window with start block", head: 5_000, startBlock: 1_000, window: 10_000, want: 1_000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := searchFloor(tt.head, tt.startBlock, tt.window); got != tt.want {
+				t.Fatalf("searchFloor() = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -210,6 +233,117 @@ func TestRevertError(t *testing.T) {
 				t.Fatalf("revertError() = %v, want paused=%v", got, tt.wantPaused)
 			}
 		})
+	}
+}
+
+// fakeLogBackend serves logs by block range. Other ContractBackend methods
+// panic through the nil embedded interface.
+type fakeLogBackend struct {
+	bind.ContractBackend
+	logs    []types.Log
+	queried [][2]uint64
+}
+
+func (f *fakeLogBackend) FilterLogs(_ context.Context, q ethereum.FilterQuery) ([]types.Log, error) {
+	from, to := q.FromBlock.Uint64(), q.ToBlock.Uint64()
+	f.queried = append(f.queried, [2]uint64{from, to})
+	var out []types.Log
+	for _, l := range f.logs {
+		if l.BlockNumber >= from && l.BlockNumber <= to && matchesTopics(l, q.Topics) {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// matchesTopics applies an eth_getLogs topic filter: each non-empty position
+// must contain the log's topic at that position.
+func matchesTopics(l types.Log, filter [][]common.Hash) bool {
+	for i, allowed := range filter {
+		if len(allowed) == 0 {
+			continue
+		}
+		if i >= len(l.Topics) || !slices.Contains(allowed, l.Topics[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func withdrawLog(t *testing.T, block uint64, txHash common.Hash, token, recipient common.Address, key [32]byte) types.Log {
+	t.Helper()
+	parsed, err := contracts.CantonBridgeMetaData.GetAbi()
+	if err != nil {
+		t.Fatalf("bridge ABI: %v", err)
+	}
+	ev := parsed.Events["WithdrawFromCanton"]
+	data, err := ev.Inputs.NonIndexed().Pack(big.NewInt(1), big.NewInt(0), key)
+	if err != nil {
+		t.Fatalf("pack event data: %v", err)
+	}
+	return types.Log{
+		Topics:      []common.Hash{ev.ID, common.BytesToHash(token.Bytes()), common.BytesToHash(recipient.Bytes())},
+		Data:        data,
+		BlockNumber: block,
+		TxHash:      txHash,
+	}
+}
+
+func newSearchClient(t *testing.T, backend *fakeLogBackend) *Client {
+	t.Helper()
+	bridge, err := contracts.NewCantonBridge(common.Address{}, backend)
+	if err != nil {
+		t.Fatalf("bind bridge: %v", err)
+	}
+	return &Client{
+		config:  &Config{MaxBlockRange: 100},
+		bridge:  bridge,
+		metrics: NewNopMetrics(),
+		logger:  zap.NewNop(),
+	}
+}
+
+func TestFindWithdrawalFrom_NewestFirstAndStopsOnMatch(t *testing.T) {
+	token := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	recipient := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	key := [32]byte{0xab}
+	other := [32]byte{0xcd}
+	release := common.HexToHash("0xbeef")
+
+	// The first log carries the key but pays another recipient: the recipient
+	// filter must exclude it.
+	backend := &fakeLogBackend{logs: []types.Log{
+		withdrawLog(t, 220, common.HexToHash("0x02"), token, common.HexToAddress("0x3333"), key),
+		withdrawLog(t, 150, common.HexToHash("0x01"), token, recipient, other),
+		withdrawLog(t, 120, release, token, recipient, key),
+	}}
+	c := newSearchClient(t, backend)
+
+	got, found, err := c.findWithdrawalFrom(context.Background(), 250, token, recipient, key)
+	if err != nil || !found || got != release {
+		t.Fatalf("expected release %s, got %s found=%v err=%v", release.Hex(), got.Hex(), found, err)
+	}
+	// Chunks [200,250] then [100,199]; the match stops the search before [0,99].
+	want := [][2]uint64{{200, 250}, {100, 199}}
+	if !reflect.DeepEqual(backend.queried, want) {
+		t.Fatalf("queried ranges = %v, want %v", backend.queried, want)
+	}
+}
+
+func TestFindWithdrawalFrom_NotFound(t *testing.T) {
+	token := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	recipient := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	backend := &fakeLogBackend{logs: []types.Log{
+		withdrawLog(t, 150, common.HexToHash("0x01"), token, recipient, [32]byte{0xcd}),
+	}}
+	c := newSearchClient(t, backend)
+
+	_, found, err := c.findWithdrawalFrom(context.Background(), 250, token, recipient, [32]byte{0xab})
+	if err != nil || found {
+		t.Fatalf("expected not found, got found=%v err=%v", found, err)
+	}
+	if len(backend.queried) != 3 {
+		t.Fatalf("expected all 3 chunks searched, got %v", backend.queried)
 	}
 }
 
