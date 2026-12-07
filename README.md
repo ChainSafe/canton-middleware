@@ -280,8 +280,10 @@ golangci-lint run ./...
 The suite starts the whole stack in Docker (Canton, Anvil, PostgreSQL, API server, indexer and relayer) and
 runs the API, bridge and indexer tests against it. Everything it needs is public; no credentials are required.
 
-Prerequisites: Go 1.24+, Docker with Compose v2 and at least 8 GB of memory, and the
-[Daml SDK](https://docs.digitalasset.com/build/3.4/) 3.4.8.
+Prerequisites: Go 1.24+, Docker with Compose v2 and at least 8 GB of memory, the
+[Daml SDK](https://docs.digitalasset.com/build/3.4/) 3.4.8, and an
+[SSH key on your GitHub account](https://docs.github.com/en/authentication/connecting-to-github-with-ssh),
+because the contract submodules are referenced over SSH.
 
 ```bash
 git clone --recurse-submodules https://github.com/ChainSafe/canton-middleware.git

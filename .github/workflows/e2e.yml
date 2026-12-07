@@ -28,6 +28,11 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
+      - name: Fetch SSH submodules over HTTPS
+        # The submodules use SSH URLs, which need a key. Both repositories are
+        # public, so they are fetched over HTTPS without credentials.
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
