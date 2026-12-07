@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ─── Test addresses ───────────────────────────────────────────────────────────
@@ -142,41 +146,77 @@ func TestERC20_TotalSupply(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
+		supply, err := erc20.TotalSupply(ctx)
+		require.NoError(t, err)
 		// 1000 * 10^18
 		expected := new(big.Int).Mul(big.NewInt(1000), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
 		assert.Equal(t, 0, expected.Cmp(&supply))
 	})
 
-	t.Run("provider error returns zero big.Int", func(t *testing.T) {
+	t.Run("supply finer than the token's decimals is truncated", func(t *testing.T) {
+		usdcxAddr := common.HexToAddress("0x3000000000000000000000000000000000000003")
+		cfg := token.NewConfig()
+		cfg.AddToken(usdcxAddr, token.ERC20Token{Name: "USD Coin", Symbol: "USDCx", Decimals: 6, InstrumentID: "USDCx"})
+		provider := mocks.NewProvider(t)
+		provider.EXPECT().GetTotalSupply(mock.Anything, "USDCx").Return("8136448.4204629999", nil)
+
+		supply, err := token.NewERC20(usdcxAddr, token.NewTokenService(cfg, provider, nil, nil)).TotalSupply(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "8136448420462", supply.String())
+	})
+
+	t.Run("provider error is returned and logged", func(t *testing.T) {
+		providerErr := errors.New("provider down")
+		provider := mocks.NewProvider(t)
+		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", providerErr)
+
+		core, logs := observer.New(zapcore.WarnLevel)
+		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(zap.New(core)))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorIs(t, err, providerErr)
+		require.Equal(t, 1, logs.Len())
+		assert.Equal(t, "provider down", logs.All()[0].ContextMap()["error"])
+	})
+
+	t.Run("a nil logger does not replace the default", func(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", errors.New("provider down"))
 
-		svc := token.NewTokenService(newCfg(), provider, nil, nil)
-		erc20 := token.NewERC20(promptAddr, svc)
-
-		// Silent failure
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(nil))
+		_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+		require.Error(t, err)
 	})
 
-	t.Run("invalid decimal from provider returns zero", func(t *testing.T) {
+	t.Run("supply outside the uint256 range is an error", func(t *testing.T) {
+		for _, supply := range []string{"-5", "1" + strings.Repeat("0", 70)} {
+			provider := mocks.NewProvider(t)
+			provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return(supply, nil)
+
+			svc := token.NewTokenService(newCfg(), provider, nil, nil)
+			_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+			require.ErrorContains(t, err, "outside the uint256 range", supply)
+		}
+	})
+
+	t.Run("invalid decimal from provider is an error", func(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("not-a-number", nil)
 
 		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorContains(t, err, "invalid decimal format")
 	})
 
-	t.Run("unsupported contract returns zero when no provider configured", func(t *testing.T) {
+	t.Run("no provider configured is an error", func(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), nil, nil, nil)
 		erc20 := token.NewERC20(unsupportedAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.Error(t, err)
 	})
 }
 

@@ -678,12 +678,28 @@ func TestService_Call(t *testing.T) {
 		require.NoError(t, err)
 
 		mockERC20 := mocks.NewERC20(t)
-		mockERC20.EXPECT().TotalSupply(mock.Anything).Return(*supply)
+		mockERC20.EXPECT().TotalSupply(mock.Anything).Return(*supply, nil)
 		svc := setupCallSvc(t, mockERC20)
 
 		got, err := svc.Call(context.Background(), makeCallArgs(calldata))
 		require.NoError(t, err)
 		require.NotEmpty(t, got)
+	})
+
+	t.Run("totalSupply that is not known is an error, not zero", func(t *testing.T) {
+		calldata, err := parsedABI.Pack("totalSupply")
+		require.NoError(t, err)
+
+		mockERC20 := mocks.NewERC20(t)
+		cause := errors.New(`Get "http://usdcx-registry:8090/...": connection refused`)
+		mockERC20.EXPECT().TotalSupply(mock.Anything).Return(big.Int{}, cause)
+		svc := setupCallSvc(t, mockERC20)
+
+		got, err := svc.Call(context.Background(), makeCallArgs(calldata))
+		assert.Nil(t, got)
+		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
+		// The caller is not told which internal host failed.
+		require.EqualError(t, err, "dependency failure: total supply unavailable")
 	})
 
 	t.Run("allowance returns ABI-encoded uint256", func(t *testing.T) {

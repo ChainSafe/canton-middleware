@@ -478,7 +478,11 @@ func callName(ctx context.Context, erc20 token.ERC20) (hexutil.Bytes, error) {
 }
 
 func callTotalSupply(ctx context.Context, erc20 token.ERC20) (hexutil.Bytes, error) {
-	supply := erc20.TotalSupply(ctx)
+	supply, err := erc20.TotalSupply(ctx)
+	if err != nil {
+		// The cause names internal hosts and parties; it is logged where it occurs.
+		return nil, apperr.DependencyError(nil, "total supply unavailable")
+	}
 	return encodeUint256(&supply)
 }
 
