@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -13,6 +14,11 @@ import (
 
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 )
+
+// errTransferNotRecorded marks a failure to record an event as a transfer. The
+// event is in neither the store nor the persisted offset, so the processor must
+// stop and replay it rather than move past it.
+var errTransferNotRecorded = errors.New("transfer not recorded")
 
 // OffsetUpdateFunc is called after successfully processing an event to persist the offset.
 type OffsetUpdateFunc func(ctx context.Context, chainID string, offset string) error
@@ -98,6 +104,10 @@ func (p *Processor) Start(ctx context.Context, startOffset string) error {
 		zap.String("destination", p.destination.GetChainID()),
 		zap.String("offset", startOffset))
 
+	// Stop the source when the processor returns early, so its goroutine exits.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	eventCh, errCh := p.source.StreamEvents(ctx, startOffset)
 
 	for {
@@ -118,6 +128,9 @@ func (p *Processor) Start(ctx context.Context, startOffset string) error {
 					zap.String("event_id", event.ID),
 					zap.Error(err))
 				p.metrics.IncErrorsTotal(p.metricsName, ErrorCategoryProcessing)
+				if errors.Is(err, errTransferNotRecorded) {
+					return err
+				}
 			}
 		case err := <-errCh:
 			if err != nil {
@@ -155,7 +168,7 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 	inserted, err := p.store.CreateTransfer(ctx, transfer)
 	if err != nil {
 		p.metrics.IncEventProcessingErrors(p.source.GetChainID(), StageCreateTransfer)
-		return fmt.Errorf("failed to create transfer: %w", err)
+		return fmt.Errorf("%w: %w", errTransferNotRecorded, err)
 	}
 	if !inserted {
 		p.logger.Debug("Event already processed", zap.String("event_id", event.ID))

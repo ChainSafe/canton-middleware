@@ -37,8 +37,8 @@ const completionRetryInterval = time.Hour
 const minWithdrawalRetryDelay = ethereum.WithdrawalReceiptTimeout + time.Minute
 
 const (
-	cantonProcessorRestartInitialBackoff = 1 * time.Second
-	cantonProcessorRestartMaxBackoff     = 30 * time.Second
+	processorRestartInitialBackoff = 1 * time.Second
+	processorRestartMaxBackoff     = 30 * time.Second
 )
 
 // EthereumBridgeClient defines the interface for Ethereum interactions.
@@ -194,16 +194,20 @@ func (e *Engine) Start(ctx context.Context) error {
 	).WithOffsetUpdate(e.saveChainOffset)
 
 	e.wg.Add(1)
-	go e.runCantonProcessorLoop(ctx, cantonProcessor)
+	go e.runProcessorLoop(ctx, relayer.ChainCanton, cantonProcessor, func() string {
+		// Record when the Canton stream actually starts (not when Start() was called).
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.cantonStreamStarted = time.Now()
+		return e.cantonOffset
+	})
 
 	e.wg.Add(1)
-	go func() {
-		defer e.wg.Done()
-		ethOffset := strconv.FormatUint(e.ethLastBlock, 10)
-		if err := ethProcessor.Start(ctx, ethOffset); err != nil {
-			e.logger.Warn("Ethereum processor stopped", zap.Error(err))
-		}
-	}()
+	go e.runProcessorLoop(ctx, relayer.ChainEthereum, ethProcessor, func() string {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return strconv.FormatUint(e.ethLastBlock, 10)
+	})
 
 	e.wg.Add(1)
 	go e.reconcileLoop(ctx)
@@ -215,34 +219,32 @@ func (e *Engine) Start(ctx context.Context) error {
 	return nil
 }
 
-func (e *Engine) runCantonProcessorLoop(ctx context.Context, cantonProcessor *Processor) {
+// runProcessorLoop runs p until ctx is canceled, restarting it with backoff
+// from the last persisted offset whenever it stops.
+func (e *Engine) runProcessorLoop(ctx context.Context, chain string, p *Processor, startOffset func() string) {
 	defer e.wg.Done()
 
-	backoff := cantonProcessorRestartInitialBackoff
+	backoff := processorRestartInitialBackoff
 
 	for {
-		// Record when the Canton stream actually starts (not when Start() was called).
-		e.mu.Lock()
-		e.cantonStreamStarted = time.Now()
-		startOffset := e.cantonOffset
-		e.mu.Unlock()
-
-		err := cantonProcessor.Start(ctx, startOffset)
+		offset := startOffset()
+		err := p.Start(ctx, offset)
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return
 		}
 
 		if err != nil {
-			e.metrics.IncProcessorRestarts(relayer.ChainCanton, RestartReasonError)
-			e.logger.Warn("Canton processor stopped; restarting with backoff",
+			e.metrics.IncProcessorRestarts(chain, RestartReasonError)
+			e.logger.Warn("Processor stopped; restarting with backoff",
+				zap.String("chain", chain),
 				zap.Error(err),
-				zap.String("offset", startOffset),
-				zap.Duration("restart_in", backoff),
-				zap.String("hint", "Regenerate protos from Canton 3.4.8 to enable withdrawal streaming"))
+				zap.String("offset", offset),
+				zap.Duration("restart_in", backoff))
 		} else {
-			e.metrics.IncProcessorRestarts(relayer.ChainCanton, RestartReasonStreamClosed)
-			e.logger.Warn("Canton processor exited unexpectedly; restarting with backoff",
-				zap.String("offset", startOffset),
+			e.metrics.IncProcessorRestarts(chain, RestartReasonStreamClosed)
+			e.logger.Warn("Processor exited unexpectedly; restarting with backoff",
+				zap.String("chain", chain),
+				zap.String("offset", offset),
 				zap.Duration("restart_in", backoff))
 		}
 
@@ -259,18 +261,18 @@ func (e *Engine) runCantonProcessorLoop(ctx context.Context, cantonProcessor *Pr
 		case <-timer.C:
 		}
 
-		backoff = nextCantonProcessorBackoff(backoff)
+		backoff = nextProcessorBackoff(backoff)
 	}
 }
 
-func nextCantonProcessorBackoff(current time.Duration) time.Duration {
+func nextProcessorBackoff(current time.Duration) time.Duration {
 	if current <= 0 {
-		return cantonProcessorRestartInitialBackoff
+		return processorRestartInitialBackoff
 	}
 
 	next := current * 2
-	if next > cantonProcessorRestartMaxBackoff {
-		return cantonProcessorRestartMaxBackoff
+	if next > processorRestartMaxBackoff {
+		return processorRestartMaxBackoff
 	}
 	return next
 }
