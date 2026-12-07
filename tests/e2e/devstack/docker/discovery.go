@@ -291,7 +291,10 @@ func (d *ServiceDiscovery) publishedPort(ctx context.Context, service string, co
 // bootstrap container. The bootstrap service already has the e2e-deploy volume
 // mounted at /tmp in the compose definition, so docker compose run inherits it:
 //
-//	docker compose -f <file> -p <project> run --rm bootstrap cat /tmp/e2e-deploy.json
+//	docker compose -f <file> -p <project> run --rm --no-deps bootstrap cat /tmp/e2e-deploy.json
+//
+// --no-deps keeps the read from touching bootstrap's dependencies: without it
+// compose may recreate Canton, whose image is built locally, under the tests.
 func (d *ServiceDiscovery) readDeployManifest(ctx context.Context) (*deployManifest, error) {
 	// Use --entrypoint cat to bypass the bootstrap container's own entrypoint
 	// (docker-bootstrap.sh), which writes status text to stdout and would
@@ -299,7 +302,7 @@ func (d *ServiceDiscovery) readDeployManifest(ctx context.Context) (*deployManif
 	cmd := dockerComposeCommand(ctx,
 		"-f", d.composeFile,
 		"-p", d.projectName,
-		"run", "--rm",
+		"run", "--rm", "--no-deps",
 		"--entrypoint", "cat",
 		"bootstrap",
 		"/tmp/e2e-deploy.json",
