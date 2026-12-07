@@ -234,10 +234,18 @@ func buildTokenProvider(
 	if cfg.TokenProvider.Indexer == nil {
 		return nil, fmt.Errorf("token_provider.indexer config is required when mode is %q", config.TokenProviderIndexer)
 	}
+	for symbol, admin := range cfg.TokenProvider.Indexer.Instruments {
+		if _, external := cfg.Canton.Token.ExternalTokens[admin]; !external && admin != cfg.Canton.IssuerParty {
+			logger.Warn("Instrument admin is neither canton.issuer_party nor in canton.token.external_tokens; "+
+				"its total supply will not be served",
+				zap.String("symbol", symbol), zap.String("admin", admin))
+		}
+	}
 	return tokenprovider.NewIndexer(
 		indexerClient,
 		cfg.TokenProvider.Indexer.Instruments,
 		tokenprovider.WithRegistrySupply(cantontkn.NewRegistryClient(nil), cfg.Canton.Token.ExternalTokens, logger),
+		tokenprovider.WithIssuerParty(cfg.Canton.IssuerParty),
 	), nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +142,8 @@ func TestERC20_TotalSupply(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
+		supply, err := erc20.TotalSupply(ctx)
+		require.NoError(t, err)
 		// 1000 * 10^18
 		expected := new(big.Int).Mul(big.NewInt(1000), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
 		assert.Equal(t, 0, expected.Cmp(&supply))
@@ -154,44 +156,63 @@ func TestERC20_TotalSupply(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "USDCx").Return("8136448.4204629999", nil)
 
-		supply := token.NewERC20(usdcxAddr, token.NewTokenService(cfg, provider, nil, nil)).TotalSupply(ctx)
+		supply, err := token.NewERC20(usdcxAddr, token.NewTokenService(cfg, provider, nil, nil)).TotalSupply(ctx)
+		require.NoError(t, err)
 		assert.Equal(t, "8136448420462", supply.String())
 	})
 
-	t.Run("provider error returns zero and is logged", func(t *testing.T) {
+	t.Run("provider error is returned and logged", func(t *testing.T) {
+		providerErr := errors.New("provider down")
 		provider := mocks.NewProvider(t)
-		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", errors.New("provider down"))
+		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", providerErr)
 
 		core, logs := observer.New(zapcore.WarnLevel)
 		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(zap.New(core)))
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorIs(t, err, providerErr)
 		require.Equal(t, 1, logs.Len())
-		assert.Equal(t, zapcore.WarnLevel, logs.All()[0].Level)
 		assert.Equal(t, "provider down", logs.All()[0].ContextMap()["error"])
 	})
 
-	t.Run("invalid decimal from provider returns zero and is logged", func(t *testing.T) {
+	t.Run("a nil logger does not replace the default", func(t *testing.T) {
+		provider := mocks.NewProvider(t)
+		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", errors.New("provider down"))
+
+		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(nil))
+		_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+		require.Error(t, err)
+	})
+
+	t.Run("supply outside the uint256 range is an error", func(t *testing.T) {
+		for _, supply := range []string{"-5", "1" + strings.Repeat("0", 70)} {
+			provider := mocks.NewProvider(t)
+			provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return(supply, nil)
+
+			svc := token.NewTokenService(newCfg(), provider, nil, nil)
+			_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+			require.ErrorContains(t, err, "outside the uint256 range", supply)
+		}
+	})
+
+	t.Run("invalid decimal from provider is an error", func(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("not-a-number", nil)
 
-		core, logs := observer.New(zapcore.WarnLevel)
-		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(zap.New(core)))
+		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
-		assert.Equal(t, 1, logs.Len())
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorContains(t, err, "invalid decimal format")
 	})
 
-	t.Run("unsupported contract returns zero when no provider configured", func(t *testing.T) {
+	t.Run("no provider configured is an error", func(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), nil, nil, nil)
 		erc20 := token.NewERC20(unsupportedAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.Error(t, err)
 	})
 }
 

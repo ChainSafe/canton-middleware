@@ -4,9 +4,11 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	apperrors "github.com/chainsafe/canton-middleware/pkg/app/errors"
 	cantontoken "github.com/chainsafe/canton-middleware/pkg/cantonsdk/token"
 	indexermocks "github.com/chainsafe/canton-middleware/pkg/indexer/client/mocks"
 )
@@ -78,6 +81,14 @@ func (r *fakeRegistry) holdRequests(hold func()) {
 	r.hold = hold
 }
 
+// block makes the registry hold every request until the test ends.
+func (r *fakeRegistry) block(t *testing.T) {
+	t.Helper()
+	held := make(chan struct{})
+	r.holdRequests(func() { <-held })
+	t.Cleanup(func() { close(held) })
+}
+
 func (r *fakeRegistry) requestCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,6 +131,7 @@ func newRegistryIndexer(t *testing.T, registry *fakeRegistry, logger *zap.Logger
 			map[string]cantontoken.ExternalTokenConfig{usdcxAdmin: {RegistryURL: registry.URL}},
 			logger,
 		),
+		WithIssuerParty(demoAdmin),
 	)
 	clock := &fakeClock{now: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
 	p.registrySupply.now = clock.Now
@@ -147,6 +159,45 @@ func TestIndexer_GetTotalSupply_IndexerInstrument(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "1000", supply)
 	assert.Zero(t, registry.requestCount())
+}
+
+func TestIndexer_GetTotalSupply_IndexerInstrumentNeverMinted(t *testing.T) {
+	registry := newFakeRegistry(t, "8136448.420462")
+	p, client, _ := newRegistryIndexer(t, registry, zap.NewNop())
+	notFound := fmt.Errorf("total supply: %w", apperrors.ResourceNotFoundError(nil, "token not found"))
+	client.EXPECT().TotalSupply(mock.Anything, demoAdmin, "DEMO").Return("0", notFound).Once()
+
+	supply, err := p.GetTotalSupply(context.Background(), "DEMO")
+	require.NoError(t, err)
+	assert.Equal(t, "0", supply)
+}
+
+func TestIndexer_GetTotalSupply_IndexerFails(t *testing.T) {
+	registry := newFakeRegistry(t, "8136448.420462")
+	p, client, _ := newRegistryIndexer(t, registry, zap.NewNop())
+	client.EXPECT().TotalSupply(mock.Anything, demoAdmin, "DEMO").Return("0", errors.New("indexer HTTP 500")).Once()
+
+	_, err := p.GetTotalSupply(context.Background(), "DEMO")
+	require.ErrorContains(t, err, "indexer HTTP 500")
+}
+
+func TestIndexer_GetTotalSupply_ForeignAdminWithoutRegistry(t *testing.T) {
+	// The indexer is not asked: its figure would be this participant's partial view.
+	client := indexermocks.NewClient(t)
+	p := NewIndexer(client, map[string]string{"USDCx": usdcxAdmin, "DEMO": demoAdmin}, WithIssuerParty(demoAdmin))
+
+	_, err := p.GetTotalSupply(context.Background(), "USDCx")
+	require.ErrorContains(t, err, "no registry configured")
+}
+
+func TestIndexer_GetTotalSupply_RegistryAnswersForAnotherInstrument(t *testing.T) {
+	registry := newFakeRegistry(t, "100")
+	p, _, _ := newRegistryIndexer(t, registry, zap.NewNop())
+	p.instruments["OTHER"] = usdcxAdmin
+
+	// The fake registry always answers with id "USDCx".
+	_, err := p.GetTotalSupply(context.Background(), "OTHER")
+	require.ErrorContains(t, err, `registry answered for instrument "USDCx"`)
 }
 
 func TestIndexer_GetTotalSupply_WithoutRegistries(t *testing.T) {
@@ -195,9 +246,10 @@ func TestIndexer_GetTotalSupply_CachesRegistrySupply(t *testing.T) {
 
 func TestIndexer_GetTotalSupply_RegistryFailsBeforeFirstRead(t *testing.T) {
 	ctx := context.Background()
+	core, logs := observer.New(zapcore.WarnLevel)
 	registry := newFakeRegistry(t, "100")
 	registry.set("100", http.StatusServiceUnavailable)
-	p, _, clock := newRegistryIndexer(t, registry, zap.NewNop())
+	p, _, clock := newRegistryIndexer(t, registry, zap.New(core))
 
 	supply, err := p.GetTotalSupply(ctx, "USDCx")
 	require.ErrorContains(t, err, "metadata returned 503")
@@ -208,6 +260,7 @@ func TestIndexer_GetTotalSupply_RegistryFailsBeforeFirstRead(t *testing.T) {
 	_, err = p.GetTotalSupply(ctx, "USDCx")
 	require.ErrorContains(t, err, "metadata returned 503")
 	assert.Equal(t, 1, registry.requestCount())
+	assert.Equal(t, 1, logs.Len(), "logged once per failed read, not once per caller")
 
 	clock.Advance(supplyRetryDelay)
 	supply, err = p.GetTotalSupply(ctx, "USDCx")
@@ -235,13 +288,52 @@ func TestIndexer_GetTotalSupply_ServesLastValueWhenRegistryFails(t *testing.T) {
 	}
 	assert.Equal(t, 2, registry.requestCount(), "one failed refresh, then none until the retry delay passes")
 	require.Equal(t, 1, logs.Len())
-	assert.Contains(t, logs.All()[0].Message, "serving the last known value")
+	assert.Equal(t, "100", logs.All()[0].ContextMap()["last_known_total_supply"])
 
 	registry.set("175", http.StatusOK)
 	clock.Advance(supplyRetryDelay)
 	supply, err = p.GetTotalSupply(ctx, "USDCx")
 	require.NoError(t, err)
 	assert.Equal(t, "175", supply)
+}
+
+func TestIndexer_GetTotalSupply_HangingRegistry(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no value read yet is an error after the fetch timeout", func(t *testing.T) {
+		registry := newFakeRegistry(t, "100")
+		registry.block(t)
+		p, _, _ := newRegistryIndexer(t, registry, zap.NewNop())
+		p.registrySupply.fetchTimeout = 20 * time.Millisecond
+
+		supply, err := p.GetTotalSupply(ctx, "USDCx")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, "0", supply)
+	})
+
+	t.Run("an expired value is served after the fetch timeout", func(t *testing.T) {
+		registry := newFakeRegistry(t, "100")
+		p, _, clock := newRegistryIndexer(t, registry, zap.NewNop())
+
+		_, err := p.GetTotalSupply(ctx, "USDCx")
+		require.NoError(t, err)
+
+		registry.block(t)
+		p.registrySupply.fetchTimeout = 20 * time.Millisecond
+		clock.Advance(supplyTTL)
+		supply, err := p.GetTotalSupply(ctx, "USDCx")
+		require.NoError(t, err)
+		assert.Equal(t, "100", supply)
+	})
+}
+
+func TestIndexer_GetTotalSupply_AcceptsScientificNotation(t *testing.T) {
+	registry := newFakeRegistry(t, "8.136E+6")
+	p, _, _ := newRegistryIndexer(t, registry, zap.NewNop())
+
+	supply, err := p.GetTotalSupply(context.Background(), "USDCx")
+	require.NoError(t, err)
+	assert.Equal(t, "8136000", supply)
 }
 
 func TestIndexer_GetTotalSupply_RejectsInvalidRegistrySupply(t *testing.T) {
@@ -253,6 +345,9 @@ func TestIndexer_GetTotalSupply_RejectsInvalidRegistrySupply(t *testing.T) {
 		{name: "not published", supply: "", wantErr: "registry publishes no total supply"},
 		{name: "not a number", supply: "lots", wantErr: `invalid total supply "lots"`},
 		{name: "negative", supply: "-1", wantErr: `invalid total supply "-1"`},
+		{name: "exponent", supply: "1e999999999", wantErr: `invalid total supply "1e999999999"`},
+		{name: "negative exponent", supply: "1e-999999999", wantErr: `invalid total supply "1e-999999999"`},
+		{name: "more digits than a uint256", supply: strings.Repeat("9", maxSupplyDigits+1), wantErr: "invalid total supply"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

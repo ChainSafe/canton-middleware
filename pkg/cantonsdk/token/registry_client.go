@@ -160,7 +160,7 @@ func (rc *RegistryClient) GetInstrumentMetadata(
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("metadata returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("metadata returned %d: %.256s", resp.StatusCode, respBody)
 	}
 
 	var md InstrumentMetadata

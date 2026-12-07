@@ -18,19 +18,22 @@ import (
 
 const (
 	// supplyTTL is how long a supply read from a registry is served before it is read again.
-	supplyTTL = time.Minute
+	supplyTTL = time.Hour
 	// supplyRetryDelay is how long a failed registry read is not repeated.
-	supplyRetryDelay = 10 * time.Second
-	// supplyFetchTimeout bounds one registry read.
-	supplyFetchTimeout = 10 * time.Second
+	supplyRetryDelay = time.Minute
+	// supplyFetchTimeout bounds one registry read, and so how long a caller can wait for it.
+	supplyFetchTimeout = 3 * time.Second
+	// maxSupplyDigits is the number of digits a uint256 can hold.
+	maxSupplyDigits = 78
 )
 
 // registrySupply reads and caches the total supply that instrument admins
 // publish through their registries.
 type registrySupply struct {
-	client *cantontoken.RegistryClient
-	logger *zap.Logger
-	now    func() time.Time
+	client       *cantontoken.RegistryClient
+	logger       *zap.Logger
+	now          func() time.Time
+	fetchTimeout time.Duration
 
 	flights singleflight.Group
 	mu      sync.Mutex
@@ -44,17 +47,22 @@ type supplyEntry struct {
 }
 
 func newRegistrySupply(client *cantontoken.RegistryClient, logger *zap.Logger) *registrySupply {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	return &registrySupply{
-		client:  client,
-		logger:  logger,
-		now:     time.Now,
-		entries: make(map[string]supplyEntry),
+		client:       client,
+		logger:       logger,
+		now:          time.Now,
+		fetchTimeout: supplyFetchTimeout,
+		entries:      make(map[string]supplyEntry),
 	}
 }
 
-// get returns the supply the registry publishes for the instrument. After a
-// failed read it keeps serving the last value it read, and returns the error
-// only while it has none.
+// get returns the supply the registry publishes for the instrument. An expired
+// value is read again first, which takes at most the fetch timeout; if that read
+// fails, the last value read keeps being served. It returns an error only while
+// no value has ever been read.
 func (s *registrySupply) get(ctx context.Context, registryURL, admin, instrumentID string) (string, error) {
 	entry, fresh := s.entry(instrumentID)
 	if !fresh {
@@ -87,24 +95,25 @@ func (s *registrySupply) refresh(ctx context.Context, registryURL, admin, instru
 	}
 
 	// The read serves every waiting caller, so it must outlive the one that started it.
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), supplyFetchTimeout)
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.fetchTimeout)
 	defer cancel()
 	supply, err := s.fetch(fetchCtx, registryURL, admin, instrumentID)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	entry := s.entries[instrumentID]
 	if err != nil {
 		entry.err = err
 		entry.refreshAt = s.now().Add(supplyRetryDelay)
-		if entry.value != "" {
-			s.logger.Warn("Failed to refresh total supply from registry; serving the last known value",
-				zap.String("instrument_id", instrumentID), zap.String("total_supply", entry.value), zap.Error(err))
-		}
 	} else {
 		entry = supplyEntry{value: supply, refreshAt: s.now().Add(supplyTTL)}
 	}
 	s.entries[instrumentID] = entry
+	s.mu.Unlock()
+
+	if err != nil {
+		s.logger.Warn("Failed to read total supply from registry",
+			zap.String("instrument_id", instrumentID), zap.String("last_known_total_supply", entry.value), zap.Error(err))
+	}
 }
 
 func (s *registrySupply) fetch(ctx context.Context, registryURL, admin, instrumentID string) (string, error) {
@@ -112,12 +121,25 @@ func (s *registrySupply) fetch(ctx context.Context, registryURL, admin, instrume
 	if err != nil {
 		return "", err
 	}
+	if md.ID != instrumentID {
+		return "", fmt.Errorf("registry answered for instrument %.100q", md.ID)
+	}
 	if md.TotalSupply == "" {
 		return "", errors.New("registry publishes no total supply")
 	}
 	supply, err := decimal.NewFromString(md.TotalSupply)
-	if err != nil || supply.IsNegative() {
-		return "", fmt.Errorf("registry published an invalid total supply %q", md.TotalSupply)
+	if err != nil || supply.IsNegative() || !fitsUint256(supply) {
+		return "", fmt.Errorf("registry published an invalid total supply %.100q", md.TotalSupply)
 	}
-	return md.TotalSupply, nil
+	return supply.String(), nil
+}
+
+// fitsUint256 rejects a value whose exponent or length would be expanded into a
+// huge integer downstream.
+func fitsUint256(d decimal.Decimal) bool {
+	exp := int(d.Exponent())
+	if exp < -maxSupplyDigits || exp > maxSupplyDigits {
+		return false
+	}
+	return d.NumDigits()+max(exp, 0) <= maxSupplyDigits
 }

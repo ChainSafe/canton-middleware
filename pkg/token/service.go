@@ -55,7 +55,11 @@ type Option func(*Service)
 
 // WithLogger sets the logger. Without it the Service does not log.
 func WithLogger(logger *zap.Logger) Option {
-	return func(s *Service) { s.logger = logger }
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
 }
 
 // NewTokenService creates a Service.

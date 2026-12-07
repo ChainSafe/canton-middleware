@@ -31,6 +31,9 @@ type Indexer struct {
 	// registry; it is empty unless WithRegistrySupply is used.
 	registries     map[string]cantontoken.ExternalTokenConfig
 	registrySupply *registrySupply
+	// issuerParty is the admin of the instruments this deployment issues, the
+	// only ones whose supply the indexer knows. Empty means it is not checked.
+	issuerParty string
 }
 
 // IndexerOption configures an Indexer.
@@ -49,6 +52,13 @@ func WithRegistrySupply(
 	}
 }
 
+// WithIssuerParty makes the total supply of an instrument an error when its admin
+// is neither issuerParty nor one with a registry, instead of the indexer's
+// partial view of it.
+func WithIssuerParty(issuerParty string) IndexerOption {
+	return func(p *Indexer) { p.issuerParty = issuerParty }
+}
+
 // NewIndexer creates an Indexer-backed token provider.
 //
 // instruments maps each supported token symbol to its Canton instrument admin
@@ -63,6 +73,7 @@ func NewIndexer(client indexerclient.Client, instruments map[string]string, opts
 
 // GetTotalSupply returns total supply for tokenSymbol: the figure its admin's
 // registry publishes when one is configured, the indexer's otherwise.
+// A not-found response from the indexer means the token has never been minted.
 func (p *Indexer) GetTotalSupply(ctx context.Context, tokenSymbol string) (string, error) {
 	admin, err := p.instrumentAdmin(tokenSymbol)
 	if err != nil {
@@ -71,7 +82,14 @@ func (p *Indexer) GetTotalSupply(ctx context.Context, tokenSymbol string) (strin
 	if registry, ok := p.registries[admin]; ok {
 		return p.registrySupply.get(ctx, registry.RegistryURL, admin, tokenSymbol)
 	}
-	return p.client.TotalSupply(ctx, admin, tokenSymbol)
+	if p.issuerParty != "" && admin != p.issuerParty {
+		return "0", fmt.Errorf("%s is issued elsewhere and its admin has no registry configured", tokenSymbol)
+	}
+	supply, err := p.client.TotalSupply(ctx, admin, tokenSymbol)
+	if apperrors.Is(err, apperrors.CategoryResourceNotFound) {
+		return "0", nil
+	}
+	return supply, err
 }
 
 // GetBalance returns the token balance for the given Canton party ID.
