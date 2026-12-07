@@ -264,8 +264,15 @@ func (s *ethService) SendRawTransaction(ctx context.Context, data hexutil.Bytes)
 
 	// Reject unsupported contracts synchronously so wallets surface the error
 	// before they ever start polling for a receipt that will never arrive.
-	if _, err = s.tokenService.ERC20(*contractAddress); err != nil {
+	erc20, err := s.tokenService.ERC20(*contractAddress)
+	if err != nil {
 		return common.Hash{}, apperr.BadRequestError(err, fmt.Sprintf("contract not supported: %s", contractAddress.Hex()))
+	}
+
+	// Canton would reject a zero amount, or one finer than its Decimal, on every
+	// attempt, so a queued transfer would never settle.
+	if err = token.CheckTransferAmount(amount, erc20.Decimals(ctx)); err != nil {
+		return common.Hash{}, apperr.BadRequestError(err, "invalid transaction data")
 	}
 
 	txHash := tx.Hash()
@@ -471,7 +478,11 @@ func callName(ctx context.Context, erc20 token.ERC20) (hexutil.Bytes, error) {
 }
 
 func callTotalSupply(ctx context.Context, erc20 token.ERC20) (hexutil.Bytes, error) {
-	supply := erc20.TotalSupply(ctx)
+	supply, err := erc20.TotalSupply(ctx)
+	if err != nil {
+		// The cause names internal hosts and parties; it is logged where it occurs.
+		return nil, apperr.DependencyError(nil, "total supply unavailable")
+	}
 	return encodeUint256(&supply)
 }
 

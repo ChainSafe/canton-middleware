@@ -78,6 +78,9 @@ if [ "$NETWORK" = "mainnet" ]; then
         CANTON_CIP56_PACKAGE_ID
         CANTON_SPLICE_TRANSFER_PACKAGE_ID
         CANTON_BRIDGE_PACKAGE_ID
+        CANTON_USDCX_ISSUER_PARTY
+        CANTON_USDCX_REGISTRY_URL
+        INDEXER_URL
     )
     for var_name in "${REQUIRED_VARS[@]}"; do
         if [ -z "${!var_name}" ]; then

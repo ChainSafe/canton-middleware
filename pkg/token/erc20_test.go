@@ -5,9 +5,14 @@ package token_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 	"github.com/chainsafe/canton-middleware/pkg/token"
@@ -18,6 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ─── Test addresses ───────────────────────────────────────────────────────────
@@ -138,41 +146,77 @@ func TestERC20_TotalSupply(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
+		supply, err := erc20.TotalSupply(ctx)
+		require.NoError(t, err)
 		// 1000 * 10^18
 		expected := new(big.Int).Mul(big.NewInt(1000), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
 		assert.Equal(t, 0, expected.Cmp(&supply))
 	})
 
-	t.Run("provider error returns zero big.Int", func(t *testing.T) {
+	t.Run("supply finer than the token's decimals is truncated", func(t *testing.T) {
+		usdcxAddr := common.HexToAddress("0x3000000000000000000000000000000000000003")
+		cfg := token.NewConfig()
+		cfg.AddToken(usdcxAddr, token.ERC20Token{Name: "USD Coin", Symbol: "USDCx", Decimals: 6, InstrumentID: "USDCx"})
+		provider := mocks.NewProvider(t)
+		provider.EXPECT().GetTotalSupply(mock.Anything, "USDCx").Return("8136448.4204629999", nil)
+
+		supply, err := token.NewERC20(usdcxAddr, token.NewTokenService(cfg, provider, nil, nil)).TotalSupply(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "8136448420462", supply.String())
+	})
+
+	t.Run("provider error is returned and logged", func(t *testing.T) {
+		providerErr := errors.New("provider down")
+		provider := mocks.NewProvider(t)
+		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", providerErr)
+
+		core, logs := observer.New(zapcore.WarnLevel)
+		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(zap.New(core)))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorIs(t, err, providerErr)
+		require.Equal(t, 1, logs.Len())
+		assert.Equal(t, "provider down", logs.All()[0].ContextMap()["error"])
+	})
+
+	t.Run("a nil logger does not replace the default", func(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("", errors.New("provider down"))
 
-		svc := token.NewTokenService(newCfg(), provider, nil, nil)
-		erc20 := token.NewERC20(promptAddr, svc)
-
-		// Silent failure
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		svc := token.NewTokenService(newCfg(), provider, nil, nil, token.WithLogger(nil))
+		_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+		require.Error(t, err)
 	})
 
-	t.Run("invalid decimal from provider returns zero", func(t *testing.T) {
+	t.Run("supply outside the uint256 range is an error", func(t *testing.T) {
+		for _, supply := range []string{"-5", "1" + strings.Repeat("0", 70)} {
+			provider := mocks.NewProvider(t)
+			provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return(supply, nil)
+
+			svc := token.NewTokenService(newCfg(), provider, nil, nil)
+			_, err := token.NewERC20(promptAddr, svc).TotalSupply(ctx)
+			require.ErrorContains(t, err, "outside the uint256 range", supply)
+		}
+	})
+
+	t.Run("invalid decimal from provider is an error", func(t *testing.T) {
 		provider := mocks.NewProvider(t)
 		provider.EXPECT().GetTotalSupply(mock.Anything, "PROMPT").Return("not-a-number", nil)
 
 		svc := token.NewTokenService(newCfg(), provider, nil, nil)
 		erc20 := token.NewERC20(promptAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.ErrorContains(t, err, "invalid decimal format")
 	})
 
-	t.Run("unsupported contract returns zero when no provider configured", func(t *testing.T) {
+	t.Run("no provider configured is an error", func(t *testing.T) {
 		svc := token.NewTokenService(newCfg(), nil, nil, nil)
 		erc20 := token.NewERC20(unsupportedAddr, svc)
 
-		supply := erc20.TotalSupply(ctx)
-		assert.Equal(t, big.Int{}, supply)
+		_, err := erc20.TotalSupply(ctx)
+		require.Error(t, err)
 	})
 }
 
@@ -344,6 +388,83 @@ func TestERC20_TransferFrom(t *testing.T) {
 		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "canton transfer failed")
+		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
+	})
+
+	t.Run("amount finer than Canton's 10 decimals is rejected before Canton", func(t *testing.T) {
+		// Neither the user store nor Canton may be consulted.
+		svc := token.NewTokenService(newCfg(), nil, mocks.NewUserStore(t), mocks.NewToken(t))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		fine := *new(big.Int).Add(big.NewInt(500_000_000_000_000_000), big.NewInt(1))
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, fine)
+		require.ErrorIs(t, err, token.ErrAmountTooPrecise)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("zero amount is rejected before Canton", func(t *testing.T) {
+		// Already-queued entries reach this path; a client error fails them instead
+		// of retrying. Neither the user store nor Canton may be consulted.
+		svc := token.NewTokenService(newCfg(), nil, mocks.NewUserStore(t), mocks.NewToken(t))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, *big.NewInt(0))
+		require.ErrorIs(t, err, token.ErrNonPositiveAmount)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("canton COMMAND_PREPROCESSING_FAILED is a client error", func(t *testing.T) {
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		// Wrapped the way the SDK returns it from PrepareSubmission.
+		rejected := fmt.Errorf("prepare submission: %w",
+			status.Error(codes.InvalidArgument, "COMMAND_PREPROCESSING_FAILED(8,0): Cannot represent 1.00000000001 as (Numeric 10)"))
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).Return("", rejected)
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "canton rejected transfer")
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("other canton INVALID_ARGUMENT stays a dependency failure", func(t *testing.T) {
+		// Only a preprocessing failure is known to be final; anything else keeps retrying.
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).
+			Return("", fmt.Errorf("prepare submission: %w", status.Error(codes.InvalidArgument, "INVALID_FIELD(8,0): some other field")))
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
+		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
+	})
+
+	t.Run("canton UNAVAILABLE stays a dependency failure", func(t *testing.T) {
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).
+			Return("", fmt.Errorf("prepare submission: %w", status.Error(codes.Unavailable, "participant down")))
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
 		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
 	})
 }

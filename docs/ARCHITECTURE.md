@@ -88,7 +88,7 @@ This document describes how MetaMask, the API Server, the Relayer, and the Canto
 │  │    Bridge Contract       │◄───│    PROMPT Token          │               │
 │  │                          │    │    (ERC-20)              │               │
 │  │  • depositToCanton()     │    │                          │               │
-│  │  • withdrawToEthereum()  │    │  Local: 0x5FbDB231...    │               │
+│  │  • withdrawFromCanton()  │    │  Local: 0x5FbDB231...    │               │
 │  │                          │    │                          │               │
 │  │  Local: 0xe7f1725E...    │    │                          │               │
 │  └──────────────────────────┘    └──────────────────────────┘               │
@@ -136,7 +136,8 @@ A standalone Go service (`cmd/indexer`) that subscribes to the Canton Ledger API
 contract state into PostgreSQL.
 
 - Streams Holding creations and archivals, TransferFactory choices and bridge events from the Ledger API
-- Aggregates UTXO-style holdings deterministically into per-party balances and per-token total supply
+- Aggregates UTXO-style holdings deterministically into per-party balances, and into total supply for the
+  tokens this deployment issues
 - Serves balance, supply and event queries over an internal HTTP API consumed by the API server. These
   routes are unauthenticated and intended for trusted callers on a restricted network only; a public,
   JWT-protected read API is future work. The indexer is not exposed publicly
@@ -148,6 +149,15 @@ The public read surface is the API server's Ethereum JSON-RPC facade at `/eth`, 
 When configured with `token_provider.mode: indexer`, the API server serves ERC-20 reads such as
 `balanceOf` and `totalSupply` from the indexer rather than querying the ledger directly, so external
 callers get indexer-backed answers through the standard `eth_call` surface.
+
+Total supply is the exception for a token issued on another participant, such as USDCx. A participant
+sees only the holdings of its own parties, so neither the indexer nor the ledger can give this
+deployment that token's supply, and summing the holdings it does see would publish its users' aggregate
+position as if it were the supply. For an instrument admin listed under `canton.token.external_tokens`,
+`totalSupply` is instead the figure the admin publishes through the token-standard metadata API of its
+registry (`GET {registry_url}/api/token-standard/v0/registrars/{admin}/registry/metadata/v1/instruments/{id}`),
+cached for an hour. Once a figure has been read it is served even if the registry can't be reached;
+until then `totalSupply` is an error rather than zero.
 
 ### PostgreSQL Database
 
@@ -214,7 +224,9 @@ User sends tokens to another user via MetaMask.
 
 ### Flow 2: Bridge Deposit (Ethereum → Canton)
 
-User deposits PROMPT tokens from Ethereum to Canton.
+User deposits PROMPT tokens from Ethereum to Canton. Canton's `Decimal` holds 10 decimal places, so the
+relayer mints the deposited amount truncated to 10 decimals. A remainder below 1e-10 PROMPT is not minted
+and stays in the bridge contract.
 
 ```
 ┌──────────┐     ┌──────────┐     ┌─────────┐     ┌──────────┐     ┌────────┐
@@ -245,9 +257,32 @@ User deposits PROMPT tokens from Ethereum to Canton.
      │                │                │               │               │
 ```
 
+### Flow 2b: Bridge Withdrawal (Canton → Ethereum)
+
+PROMPT held on Canton is burned and released from the bridge contract on Ethereum. **Withdrawals are
+started by the bridge operator, not by the user.** `InitiateWithdrawal` and `ProcessWithdrawal` are
+`controller issuer`, and the issuer is the sole signatory on `CIP56Holding`, so only the operator can burn.
+No API endpoint starts a withdrawal; operators use `scripts/bridge/initiate-withdrawal.go`.
+
+1. The operator exercises `InitiateWithdrawal` on `WayfinderBridgeConfig` with the user's holding, the
+   amount and the EVM destination. This creates a `WithdrawalRequest`.
+2. The operator exercises `ProcessWithdrawal` on it. In one transaction this burns the amount through
+   `TokenConfig.IssuerBurn` (a `TokenTransferEvent` of type burn) and creates a `WithdrawalEvent` with
+   status `Pending`.
+3. The relayer's Canton source streams the `WithdrawalEvent` and records a transfer.
+4. The relayer calls `withdrawFromCanton(token, recipient, amount, nonce, cantonTxHash)` on the bridge
+   contract, which releases the locked PROMPT to the EVM destination.
+5. The relayer exercises `CompleteWithdrawal` on the `WithdrawalEvent` with the release transaction hash,
+   setting its status to `Completed`.
+
+The deposit direction is the reverse: the user calls `depositToCanton`, the relayer sees the
+`DepositToCanton` event, and `ProcessDepositAndMint` mints the holding (Flow 2).
+
 ### Flow 3: Ledger to Indexer to API
 
-How token state reaches a reader. This is the path behind every `balanceOf` and `totalSupply` answer.
+How token state reaches a reader. This is the path behind every `balanceOf` answer, and every
+`totalSupply` answer for a token this deployment issues; the supply of a token issued elsewhere comes
+from its issuer's registry (see Indexer above).
 
 ```
 ┌────────┐        ┌─────────┐        ┌──────────┐        ┌───────────┐      ┌────────┐
@@ -422,22 +457,30 @@ The middleware authenticates via OAuth2 to obtain JWT tokens. User transfers are
 ### State Management
 
 **Offsets (Checkpoints):**
-- Canton: `LedgerOffset` (absolute string)
-- Ethereum: `BlockNumber`
-- Stored in `chain_state` table
-- Updated only after successful processing
+- Canton: ledger offset. Ethereum: block number. Stored in the `chain_state` table.
+- The persisted offset is a position everything up to which has been handled; streams resume
+  strictly after it.
+  - After a transfer event, the relayer persists the position just before that event's Canton
+    transaction or Ethereum block, because the same transaction or block can hold further events.
+  - An Ethereum scan checkpoint persists the last block of a fully scanned range.
+  - A restart therefore replays the boundary transaction or block; replayed events are dropped by
+    the `transfers` table.
+- If an event can't be recorded in `transfers`, the processor stops without advancing the offset
+  and restarts from the last persisted offset, so the event is replayed rather than skipped.
 
 **Idempotency:**
 - Every event has a unique ID
-- Canton→Eth: Canton Event ID
-- Eth→Canton: Hash of `(TxHash, LogIndex)`
+- Canton→Eth: the Canton event ID, `<offset>-<nodeId>`
+- Eth→Canton: `<txHash>-<logIndex>` of the deposit log
 - Checked against `transfers` table before processing
 
 ### Replay protection on the bridge contract
 
 The relayer's `transfers` table stops the relayer from acting twice. It does not stop anything else from
 calling the bridge, so the contract carries its own guard, and for Canton to Ethereum withdrawals that
-guard is keyed on the Canton transaction hash rather than on a nonce.
+guard is keyed on a Canton identifier rather than on a nonce. Despite the parameter's name, the
+`cantonTxHash` the relayer passes is not a transaction hash: it is the `WithdrawalEvent` contract ID,
+hex-decoded and truncated to its first 32 bytes, which is unique per withdrawal.
 
 `withdrawFromCanton` in `CantonBridge.sol` rejects a `cantonTxHash` it has already seen and records the
 hash before transferring any tokens. A replayed withdrawal reverts with `Already processed`. The call is
@@ -455,7 +498,7 @@ property the hash already enforces.
 The other direction is different and the symmetry is easy to assume. `depositToCanton` increments a
 contract-side `depositNonce` and emits it, so an Ethereum to Canton deposit does carry a genuine monotonic
 counter. The relayer records it on the event for audit and ordering. It is not used as the deduplication
-key there either; that remains the hash of the transaction and log index.
+key there either; that remains the deposit's transaction hash and log index.
 
 ### Reconciliation
 
@@ -465,6 +508,19 @@ Two distinct mechanisms share this name.
 (`pkg/relayer/engine/engine.go`) that updates chain head positions, queries pending transfers in both
 directions from the bridge store, and retries ones that have become stuck. Duration and per-run outcome are
 exported as Prometheus metrics (`reconciliation_duration_seconds`, `reconciliation_runs_total`).
+
+A transfer that fails `bridge.max_retries` retries is marked `failed` and is not retried again. Alert on
+`relayer_engine_transfer_retries_total{outcome="max_exceeded"}`. Once the cause is fixed, an operator
+requeues the transfer and reconciliation retries it after `bridge.retry_delay`:
+
+```sql
+UPDATE transfers
+SET status = 'pending', retry_count = 0, error_message = NULL, updated_at = now()
+WHERE id = '<transfer id>' AND status = 'failed';
+```
+
+The relayer checks the destination chain before it mints or releases, so a requeued transfer that was
+already applied is marked `completed` rather than applied twice.
 
 **Balance correctness is maintained by the indexer, not by reconciliation.** The indexer subscribes to the
 Canton Ledger API and watches holding creations and archivals as they happen, applying each to its

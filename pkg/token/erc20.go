@@ -4,20 +4,27 @@ package token
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/shopspring/decimal"
+	"go.uber.org/zap"
+
+	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 )
+
+const uint256Bits = 256
 
 // ERC20 defines the ERC-20 surface exposed by this package.
 type ERC20 interface {
 	Name(ctx context.Context) string
 	Symbol(ctx context.Context) string
 	Decimals(ctx context.Context) uint8
-	TotalSupply(ctx context.Context) big.Int
+	// TotalSupply returns an error when the supply is not known.
+	TotalSupply(ctx context.Context) (big.Int, error)
 	BalanceOf(ctx context.Context, address common.Address) big.Int
 	// TransferFrom executes the transfer on Canton and returns the Canton update ID.
 	TransferFrom(ctx context.Context, idempotencyKey string, from, to common.Address, amount big.Int) (string, error)
@@ -62,16 +69,27 @@ func (e *erc20Impl) Decimals(ctx context.Context) uint8 {
 	return uint8(decimals)
 }
 
-func (e *erc20Impl) TotalSupply(ctx context.Context) big.Int {
+func (e *erc20Impl) TotalSupply(ctx context.Context) (big.Int, error) {
+	totalSupply, err := e.totalSupply(ctx)
+	if err != nil {
+		e.svc.logger.Warn("Failed to get total supply", zap.Stringer("token", e.address), zap.Error(err))
+	}
+	return totalSupply, err
+}
+
+func (e *erc20Impl) totalSupply(ctx context.Context) (big.Int, error) {
 	ts, err := e.svc.getTotalSupply(ctx, e.address)
 	if err != nil {
-		return big.Int{} // Default to zero.
+		return big.Int{}, err
 	}
 	totalSupply, err := decimalToBigInt(ts, e.Decimals(ctx))
 	if err != nil {
-		return big.Int{}
+		return big.Int{}, err
 	}
-	return totalSupply
+	if totalSupply.Sign() < 0 || totalSupply.BitLen() > uint256Bits {
+		return big.Int{}, errors.New("total supply is outside the uint256 range")
+	}
+	return totalSupply, nil
 }
 
 func (e *erc20Impl) BalanceOf(ctx context.Context, address common.Address) big.Int {
@@ -87,7 +105,12 @@ func (e *erc20Impl) BalanceOf(ctx context.Context, address common.Address) big.I
 }
 
 func (e *erc20Impl) TransferFrom(ctx context.Context, idempotencyKey string, from, to common.Address, amount big.Int) (string, error) {
-	return e.svc.transfer(ctx, idempotencyKey, e.address, from, to, bigIntToDecimal(amount, e.Decimals(ctx)))
+	decimals := e.Decimals(ctx)
+	// A client error, so the ethrpc submitter fails the transfer instead of retrying it.
+	if err := CheckTransferAmount(&amount, decimals); err != nil {
+		return "", apperr.BadRequestError(err, err.Error())
+	}
+	return e.svc.transfer(ctx, idempotencyKey, e.address, from, to, bigIntToDecimal(amount, decimals))
 }
 
 func (erc20Impl) Approve(_ context.Context, _ common.Address, _ big.Int) error {
