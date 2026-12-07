@@ -45,7 +45,7 @@ func run() int {
 	interval := flag.Duration("interval", defaultInterval, "Wait between attempts")
 	timeout := flag.Duration("timeout", defaultTimeout, "Overall timeout")
 	asJSON := flag.Bool("json", false, "Print the full report as JSON")
-	fullIDs := flag.Bool("full-ids", false, "Print full party ids instead of shortened ones")
+	fullIDs := flag.Bool("full-ids", false, "Print full party ids instead of shortened ones, in text and JSON")
 	flag.Parse()
 
 	cfg, err := config.LoadIndexerServer(*configPath)
@@ -91,6 +91,10 @@ func run() int {
 		return 2
 	}
 
+	ok := rep.OK()
+	if !*fullIDs {
+		rep = shortenParties(rep)
+	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -99,25 +103,36 @@ func run() int {
 			return 2
 		}
 	} else {
-		printReport(os.Stdout, rep, *fullIDs)
+		printReport(os.Stdout, rep)
 	}
-	if !rep.OK() {
+	if !ok {
 		return 1
 	}
 	return 0
 }
 
-func printReport(w io.Writer, rep *reconcile.Report, fullIDs bool) {
-	party := func(p string) string {
-		if fullIDs {
-			return p
-		}
-		return shortParty(p)
+// shortenParties returns a copy of rep with every party id shortened, so the output
+// can be published without listing the participant's parties.
+func shortenParties(rep *reconcile.Report) *reconcile.Report {
+	out := *rep
+	out.Instruments = make([]reconcile.InstrumentResult, len(rep.Instruments))
+	for i, in := range rep.Instruments {
+		in.Instrument.Admin = shortParty(in.Instrument.Admin)
+		out.Instruments[i] = in
 	}
+	out.Mismatches = make([]reconcile.Mismatch, len(rep.Mismatches))
+	for i, m := range rep.Mismatches {
+		m.Instrument.Admin = shortParty(m.Instrument.Admin)
+		m.Party = shortParty(m.Party)
+		out.Mismatches[i] = m
+	}
+	return &out
+}
 
+func printReport(w io.Writer, rep *reconcile.Report) {
 	fmt.Fprintf(w, "Ledger offset %d (attempt %d)\n\n", rep.LedgerOffset, rep.Attempt)
 	for _, in := range rep.Instruments {
-		fmt.Fprintf(w, "%s (admin %s, %s)\n", in.Instrument.ID, party(in.Instrument.Admin), in.Kind)
+		fmt.Fprintf(w, "%s (admin %s, %s)\n", in.Instrument.ID, in.Instrument.Admin, in.Kind)
 		switch {
 		case in.SupplyChecked:
 			indexed := "none"
@@ -134,6 +149,10 @@ func printReport(w io.Writer, rep *reconcile.Report, fullIDs bool) {
 		fmt.Fprintf(w, "  holdings       %d\n", in.Holdings)
 		fmt.Fprintf(w, "  balances       %d of %d parties match\n\n", in.PartiesMatch, in.Parties)
 	}
+	if rep.SkippedHoldings > 0 {
+		fmt.Fprintf(w, "Skipped %d holdings with no owner or instrument, such as CIP-56 holdings from before 2.0. "+
+			"They aren't compared.\n\n", rep.SkippedHoldings)
+	}
 
 	if rep.OK() {
 		fmt.Fprintf(w, "RECONCILED: %d instruments, indexer matches the ledger\n", len(rep.Instruments))
@@ -143,7 +162,7 @@ func printReport(w io.Writer, rep *reconcile.Report, fullIDs bool) {
 	for _, m := range rep.Mismatches {
 		what := "total supply"
 		if m.Party != "" {
-			what = "balance of " + party(m.Party)
+			what = "balance of " + m.Party
 		}
 		fmt.Fprintf(w, "  %s %s: ledger %s, indexer %s\n", m.Instrument.ID, what, m.Ledger, m.Indexer)
 	}

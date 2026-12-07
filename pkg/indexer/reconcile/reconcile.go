@@ -72,6 +72,8 @@ type Report struct {
 	Attempt      int                `json:"attempt"`
 	Instruments  []InstrumentResult `json:"instruments"`
 	Mismatches   []Mismatch         `json:"mismatches"`
+	// SkippedHoldings counts holdings with no owner or instrument, which aren't compared.
+	SkippedHoldings int `json:"skipped_holdings"`
 }
 
 // OK reports whether every compared value matched.
@@ -185,9 +187,16 @@ func compareInstrument(in Instrument, li *ledgerInstrument, idx *IndexerState) (
 	return res, mismatches
 }
 
+// LedgerSnapshot is the ledger's active holdings at one offset.
+type LedgerSnapshot struct {
+	Offset   int64
+	Holdings []Holding
+	Skipped  int // holdings with no owner or instrument
+}
+
 // LedgerSource reads the active holdings at the current ledger end.
 type LedgerSource interface {
-	Snapshot(ctx context.Context) (offset int64, holdings []Holding, err error)
+	Snapshot(ctx context.Context) (*LedgerSnapshot, error)
 }
 
 // IndexerSource reads the indexer's state for the given instruments plus every
@@ -210,16 +219,17 @@ func Run(ctx context.Context, ledger LedgerSource, idx IndexerSource, opts Optio
 		opts.Attempts = 1
 	}
 	for attempt := 1; ; attempt++ {
-		offset, holdings, err := ledger.Snapshot(ctx)
+		snap, err := ledger.Snapshot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read ledger: %w", err)
 		}
-		state, err := idx.State(ctx, instrumentsOf(holdings))
+		state, err := idx.State(ctx, instrumentsOf(snap.Holdings))
 		if err != nil {
 			return nil, fmt.Errorf("read indexer: %w", err)
 		}
-		rep := Compare(holdings, state)
-		rep.LedgerOffset = offset
+		rep := Compare(snap.Holdings, state)
+		rep.LedgerOffset = snap.Offset
+		rep.SkippedHoldings = snap.Skipped
 		rep.Attempt = attempt
 		if rep.OK() || attempt >= opts.Attempts {
 			return rep, nil

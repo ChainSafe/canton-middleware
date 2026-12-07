@@ -162,14 +162,17 @@ func TestCompare_Summary(t *testing.T) {
 	assert.Equal(t, 0, got.Parties, "a fully locked registry balance isn't a holder")
 }
 
-type fakeLedger struct{ snapshots [][]Holding }
+type fakeLedger struct {
+	snapshots [][]Holding
+	skipped   int
+}
 
-func (f *fakeLedger) Snapshot(context.Context) (int64, []Holding, error) {
+func (f *fakeLedger) Snapshot(context.Context) (*LedgerSnapshot, error) {
 	s := f.snapshots[0]
 	if len(f.snapshots) > 1 {
 		f.snapshots = f.snapshots[1:]
 	}
-	return 42, s, nil
+	return &LedgerSnapshot{Offset: 42, Holdings: s, Skipped: f.skipped}, nil
 }
 
 type fakeIndexer struct{ states []*IndexerState }
@@ -214,6 +217,50 @@ func TestRun_ReportsAPersistentMismatch(t *testing.T) {
 	assert.False(t, rep.OK())
 	assert.Equal(t, 3, rep.Attempt)
 	assert.Len(t, rep.Mismatches, 2)
+}
+
+func TestRun_ReportsSkippedHoldings(t *testing.T) {
+	ledger := &fakeLedger{snapshots: [][]Holding{{holding(demo, KindCIP56, "alice", "10", false)}}, skipped: 2}
+	state := &IndexerState{
+		Supply:   map[Instrument]decimal.Decimal{demo: d("10")},
+		Balances: map[Instrument]map[string]decimal.Decimal{demo: {"alice": d("10")}},
+	}
+
+	rep, err := Run(context.Background(), ledger, &fakeIndexer{states: []*IndexerState{state}}, Options{Attempts: 1})
+	require.NoError(t, err)
+	assert.True(t, rep.OK(), "skipped holdings aren't compared, so they don't cause a mismatch")
+	assert.Equal(t, 2, rep.SkippedHoldings)
+}
+
+type fakeACS struct{ events []*lapiv2.CreatedEvent }
+
+func (*fakeACS) GetLedgerEnd(context.Context) (int64, error) { return 7, nil }
+
+func (f *fakeACS) GetActiveContractsForAnyParty(context.Context, int64, ...*lapiv2.Identifier) ([]*lapiv2.CreatedEvent, error) {
+	return f.events, nil
+}
+
+func TestLedger_Snapshot_SkipsHoldingsWithoutAnInstrument(t *testing.T) {
+	tid := &lapiv2.Identifier{ModuleName: cip56HoldingModule, EntityName: cip56HoldingEntity}
+	current := &lapiv2.CreatedEvent{ContractId: "c1", TemplateId: tid, CreateArguments: record(map[string]*lapiv2.Value{
+		"owner":        values.PartyValue("alice"),
+		"instrumentId": values.EncodeInstrumentId(demo.Admin, demo.ID),
+		"amount":       values.NumericValue("5"),
+		"lock":         none(),
+	})}
+	// A CIP-56 holding from before 2.0 has no instrumentId.
+	pre20 := &lapiv2.CreatedEvent{ContractId: "c0", TemplateId: tid, CreateArguments: record(map[string]*lapiv2.Value{
+		"owner":  values.PartyValue("bob"),
+		"amount": values.NumericValue("3"),
+		"lock":   none(),
+	})}
+
+	snap, err := NewLedger(&fakeACS{events: []*lapiv2.CreatedEvent{pre20, current}}, "pkg", "", nil).Snapshot(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), snap.Offset)
+	assert.Equal(t, 1, snap.Skipped)
+	require.Len(t, snap.Holdings, 1)
+	assert.Equal(t, "alice", snap.Holdings[0].Owner)
 }
 
 type fakeIndexerClient struct {
@@ -326,5 +373,16 @@ func TestDecodeHolding(t *testing.T) {
 
 	cip56.CreateArguments = record(map[string]*lapiv2.Value{"owner": values.PartyValue("alice")})
 	_, _, err = decodeHolding(cip56)
+	require.ErrorIs(t, err, errUnreadable)
+
+	// A readable holding with a malformed amount is still an error, not a skip.
+	cip56.CreateArguments = record(map[string]*lapiv2.Value{
+		"owner":        values.PartyValue("alice"),
+		"instrumentId": values.EncodeInstrumentId(demo.Admin, demo.ID),
+		"amount":       values.NumericValue("not-a-number"),
+		"lock":         none(),
+	})
+	_, _, err = decodeHolding(cip56)
 	require.Error(t, err)
+	assert.NotErrorIs(t, err, errUnreadable)
 }

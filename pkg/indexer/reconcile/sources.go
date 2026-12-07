@@ -4,6 +4,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/shopspring/decimal"
@@ -22,6 +23,10 @@ const (
 	// pageLimit is the indexer's maximum page size.
 	pageLimit = 200
 )
+
+// errUnreadable marks a holding with no owner or instrument, such as a CIP-56 holding
+// created before 2.0, which has no instrumentId. These are counted and skipped.
+var errUnreadable = errors.New("no owner or instrument")
 
 // ACSReader is the part of the ledger client the ledger source needs.
 type ACSReader interface {
@@ -53,13 +58,13 @@ func NewLedger(acs ACSReader, cip56PackageID, registryHoldingPackageID string, w
 }
 
 // Snapshot returns the ledger end and the holdings active at it.
-func (l *Ledger) Snapshot(ctx context.Context) (int64, []Holding, error) {
+func (l *Ledger) Snapshot(ctx context.Context) (*LedgerSnapshot, error) {
 	end, err := l.acs.GetLedgerEnd(ctx)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if end == 0 {
-		return 0, nil, nil
+		return &LedgerSnapshot{}, nil
 	}
 
 	templates := []*lapiv2.Identifier{{
@@ -72,14 +77,18 @@ func (l *Ledger) Snapshot(ctx context.Context) (int64, []Holding, error) {
 	}
 	events, err := l.acs.GetActiveContractsForAnyParty(ctx, end, templates...)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 
-	holdings := make([]Holding, 0, len(events))
+	snap := &LedgerSnapshot{Offset: end, Holdings: make([]Holding, 0, len(events))}
 	for _, ce := range events {
 		h, ok, err := decodeHolding(ce)
+		if errors.Is(err, errUnreadable) {
+			snap.Skipped++
+			continue
+		}
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		if !ok {
 			continue
@@ -87,9 +96,9 @@ func (l *Ledger) Snapshot(ctx context.Context) (int64, []Holding, error) {
 		if h.Kind == KindCIP56 && l.trackedCIP56 != nil && !l.trackedCIP56[h.Instrument] {
 			continue
 		}
-		holdings = append(holdings, h)
+		snap.Holdings = append(snap.Holdings, h)
 	}
-	return end, holdings, nil
+	return snap, nil
 }
 
 // decodeHolding maps either holding template to a Holding. Registry holdings use
@@ -111,15 +120,15 @@ func decodeHolding(ce *lapiv2.CreatedEvent) (Holding, bool, error) {
 	}
 
 	h.Owner = values.Party(fields["owner"])
+	if h.Owner == "" || h.Instrument.ID == "" {
+		return Holding{}, false, fmt.Errorf("holding %s: %w", ce.GetContractId(), errUnreadable)
+	}
 	h.Locked = !values.IsNone(fields["lock"])
 	amount, err := decimal.NewFromString(values.Numeric(fields["amount"]))
 	if err != nil {
 		return Holding{}, false, fmt.Errorf("holding %s: amount: %w", ce.GetContractId(), err)
 	}
 	h.Amount = amount
-	if h.Owner == "" || h.Instrument.ID == "" {
-		return Holding{}, false, fmt.Errorf("holding %s: missing owner or instrument", ce.GetContractId())
-	}
 	return h, true, nil
 }
 
