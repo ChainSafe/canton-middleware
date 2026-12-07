@@ -136,7 +136,8 @@ A standalone Go service (`cmd/indexer`) that subscribes to the Canton Ledger API
 contract state into PostgreSQL.
 
 - Streams Holding creations and archivals, TransferFactory choices and bridge events from the Ledger API
-- Aggregates UTXO-style holdings deterministically into per-party balances and per-token total supply
+- Aggregates UTXO-style holdings deterministically into per-party balances, and into total supply for the
+  tokens this deployment issues
 - Serves balance, supply and event queries over an internal HTTP API consumed by the API server. These
   routes are unauthenticated and intended for trusted callers on a restricted network only; a public,
   JWT-protected read API is future work. The indexer is not exposed publicly
@@ -148,6 +149,15 @@ The public read surface is the API server's Ethereum JSON-RPC facade at `/eth`, 
 When configured with `token_provider.mode: indexer`, the API server serves ERC-20 reads such as
 `balanceOf` and `totalSupply` from the indexer rather than querying the ledger directly, so external
 callers get indexer-backed answers through the standard `eth_call` surface.
+
+Total supply is the exception for a token issued on another participant, such as USDCx. A participant
+sees only the holdings of its own parties, so neither the indexer nor the ledger can give this
+deployment that token's supply, and summing the holdings it does see would publish its users' aggregate
+position as if it were the supply. For an instrument admin listed under `canton.token.external_tokens`,
+`totalSupply` is instead the figure the admin publishes through the token-standard metadata API of its
+registry (`GET {registry_url}/api/token-standard/v0/registrars/{admin}/registry/metadata/v1/instruments/{id}`),
+cached for an hour. Once a figure has been read it is served even if the registry can't be reached;
+until then `totalSupply` is an error rather than zero.
 
 ### PostgreSQL Database
 
@@ -270,7 +280,9 @@ The deposit direction is the reverse: the user calls `depositToCanton`, the rela
 
 ### Flow 3: Ledger to Indexer to API
 
-How token state reaches a reader. This is the path behind every `balanceOf` and `totalSupply` answer.
+How token state reaches a reader. This is the path behind every `balanceOf` answer, and every
+`totalSupply` answer for a token this deployment issues; the supply of a token issued elsewhere comes
+from its issuer's registry (see Indexer above).
 
 ```
 ┌────────┐        ┌─────────┐        ┌──────────┐        ┌───────────┐      ┌────────┐

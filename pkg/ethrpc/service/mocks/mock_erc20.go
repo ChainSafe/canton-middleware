@@ -306,7 +306,7 @@ func (_c *ERC20_Symbol_Call) RunAndReturn(run func(context.Context) string) *ERC
 }
 
 // TotalSupply provides a mock function with given fields: ctx
-func (_m *ERC20) TotalSupply(ctx context.Context) big.Int {
+func (_m *ERC20) TotalSupply(ctx context.Context) (big.Int, error) {
 	ret := _m.Called(ctx)
 
 	if len(ret) == 0 {
@@ -314,13 +314,23 @@ func (_m *ERC20) TotalSupply(ctx context.Context) big.Int {
 	}
 
 	var r0 big.Int
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context) (big.Int, error)); ok {
+		return rf(ctx)
+	}
 	if rf, ok := ret.Get(0).(func(context.Context) big.Int); ok {
 		r0 = rf(ctx)
 	} else {
 		r0 = ret.Get(0).(big.Int)
 	}
 
-	return r0
+	if rf, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = rf(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
 }
 
 // ERC20_TotalSupply_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'TotalSupply'
@@ -341,12 +351,12 @@ func (_c *ERC20_TotalSupply_Call) Run(run func(ctx context.Context)) *ERC20_Tota
 	return _c
 }
 
-func (_c *ERC20_TotalSupply_Call) Return(_a0 big.Int) *ERC20_TotalSupply_Call {
-	_c.Call.Return(_a0)
+func (_c *ERC20_TotalSupply_Call) Return(_a0 big.Int, _a1 error) *ERC20_TotalSupply_Call {
+	_c.Call.Return(_a0, _a1)
 	return _c
 }
 
-func (_c *ERC20_TotalSupply_Call) RunAndReturn(run func(context.Context) big.Int) *ERC20_TotalSupply_Call {
+func (_c *ERC20_TotalSupply_Call) RunAndReturn(run func(context.Context) (big.Int, error)) *ERC20_TotalSupply_Call {
 	_c.Call.Return(run)
 	return _c
 }
