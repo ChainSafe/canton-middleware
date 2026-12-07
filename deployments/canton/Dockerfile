@@ -1,5 +1,7 @@
 # Canton open-source daemon for the local devstack and the e2e suite.
-FROM azul/zulu-openjdk-debian:17
+# Pinned by digest (amd64 and arm64): the tag moves, and the compose healthcheck
+# depends on the jq version this base ships.
+FROM azul/zulu-openjdk-debian:17@sha256:ff262bbacac82271eaaf494ab0006a89694f39d6c3ad1a694d5121908ed61fd6
 
 ARG CANTON_VERSION=3.4.8
 ARG CANTON_SHA256=70fe9d28089955b4d2bec1bfdc068493263db13c21de4dde0096cc8a7b3d0915
