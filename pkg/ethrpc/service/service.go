@@ -269,9 +269,9 @@ func (s *ethService) SendRawTransaction(ctx context.Context, data hexutil.Bytes)
 		return common.Hash{}, apperr.BadRequestError(err, fmt.Sprintf("contract not supported: %s", contractAddress.Hex()))
 	}
 
-	// Canton would reject an amount finer than its Decimal on every attempt, so
-	// a queued transfer would never settle.
-	if err = token.CheckCantonPrecision(amount, erc20.Decimals(ctx)); err != nil {
+	// Canton would reject a zero amount, or one finer than its Decimal, on every
+	// attempt, so a queued transfer would never settle.
+	if err = token.CheckTransferAmount(amount, erc20.Decimals(ctx)); err != nil {
 		return common.Hash{}, apperr.BadRequestError(err, "invalid transaction data")
 	}
 

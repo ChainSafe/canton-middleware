@@ -91,7 +91,7 @@ func (e *erc20Impl) BalanceOf(ctx context.Context, address common.Address) big.I
 func (e *erc20Impl) TransferFrom(ctx context.Context, idempotencyKey string, from, to common.Address, amount big.Int) (string, error) {
 	decimals := e.Decimals(ctx)
 	// A client error, so the ethrpc submitter fails the transfer instead of retrying it.
-	if err := CheckCantonPrecision(&amount, decimals); err != nil {
+	if err := CheckTransferAmount(&amount, decimals); err != nil {
 		return "", apperr.BadRequestError(err, err.Error())
 	}
 	return e.svc.transfer(ctx, idempotencyKey, e.address, from, to, bigIntToDecimal(amount, decimals))

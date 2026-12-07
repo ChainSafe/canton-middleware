@@ -53,3 +53,12 @@ func TestCheckCantonPrecision(t *testing.T) {
 		require.Error(t, token.CheckCantonPrecision(nil, 18))
 	})
 }
+
+func TestCheckTransferAmount(t *testing.T) {
+	require.ErrorIs(t, token.CheckTransferAmount(big.NewInt(0), 18), token.ErrNonPositiveAmount)
+	require.ErrorIs(t, token.CheckTransferAmount(big.NewInt(-1), 6), token.ErrNonPositiveAmount)
+	require.ErrorIs(t, token.CheckTransferAmount(big.NewInt(1), 18), token.ErrAmountTooPrecise)
+	require.NoError(t, token.CheckTransferAmount(big.NewInt(100_000_000), 18))
+	require.NoError(t, token.CheckTransferAmount(big.NewInt(1), 6))
+	require.Error(t, token.CheckTransferAmount(nil, 18))
+}

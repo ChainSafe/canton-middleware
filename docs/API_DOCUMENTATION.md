@@ -458,9 +458,10 @@ elsewhere. Absent entirely: `eth_accounts`, `eth_sendTransaction`, `eth_sign` an
 and subscriptions (`eth_newFilter`, `eth_subscribe`); `eth_feeHistory`, `eth_getStorageAt`,
 `eth_getBlockReceipts`, index-based block lookups and uncles. Rejected at submission: contract deploys,
 any transaction with a non-zero `value`, any calldata that is not `transfer(address,uint256)`, any
-contract address not in the configured token set, and any amount with more than 10 decimal places. Canton's
-`Decimal` holds 10, so for an 18-decimal token such as DEMO or PROMPT the amount in base units must be a
-multiple of 10^8. Such an amount is rejected with `-32602` before a transaction hash is issued.
+contract address not in the configured token set, a zero amount, and any amount with more than 10 decimal
+places. A CIP-56 transfer must move a positive amount, although ERC-20 allows zero. Canton's `Decimal` holds
+10 decimal places, so for an 18-decimal token such as DEMO or PROMPT the amount in base units must be a
+multiple of 10^8. These amounts are rejected with `-32602` before a transaction hash is issued.
 
 ---
 

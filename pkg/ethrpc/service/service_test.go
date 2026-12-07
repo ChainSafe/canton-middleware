@@ -308,6 +308,21 @@ func TestService_SendRawTransaction(t *testing.T) {
 		assert.Contains(t, err.Error(), "0.500000000000000001")
 	})
 
+	t.Run("zero amount is rejected without touching mempool", func(t *testing.T) {
+		payload, _ := buildSignedTransferTx(t, chainID, tokenAddr, recipient, big.NewInt(0))
+
+		mockTokenSvc := mocks.NewTokenService(t)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
+
+		// Store mock with no expectations: nothing may be queued.
+		store := mocks.NewStore(t)
+
+		svc := newSvc(t, defaultCfg(), store, mockTokenSvc)
+		_, err := svc.SendRawTransaction(context.Background(), hexutil.Bytes(payload))
+		require.ErrorIs(t, err, token.ErrNonPositiveAmount)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
 	t.Run("token with at most 10 decimals accepts any amount", func(t *testing.T) {
 		// One base unit of a 6-decimal token such as USDCx.
 		payload, expectedHash := buildSignedTransferTx(t, chainID, tokenAddr, recipient, big.NewInt(1))

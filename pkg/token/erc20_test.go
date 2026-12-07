@@ -362,6 +362,17 @@ func TestERC20_TransferFrom(t *testing.T) {
 		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
 	})
 
+	t.Run("zero amount is rejected before Canton", func(t *testing.T) {
+		// Already-queued entries reach this path; a client error fails them instead
+		// of retrying. Neither the user store nor Canton may be consulted.
+		svc := token.NewTokenService(newCfg(), nil, mocks.NewUserStore(t), mocks.NewToken(t))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, *big.NewInt(0))
+		require.ErrorIs(t, err, token.ErrNonPositiveAmount)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
 	t.Run("canton COMMAND_PREPROCESSING_FAILED is a client error", func(t *testing.T) {
 		userStore := mocks.NewUserStore(t)
 		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)

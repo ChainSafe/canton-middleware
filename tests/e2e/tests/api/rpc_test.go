@@ -670,6 +670,31 @@ func TestRPC_SendRawTransaction_RejectsAmountBeyondCantonPrecision(t *testing.T)
 	}
 }
 
+// TestRPC_SendRawTransaction_RejectsZeroAmount checks that a zero transfer is
+// rejected up front. CIP-56 requires a positive amount, so once accepted it
+// would never settle.
+func TestRPC_SendRawTransaction_RejectsZeroAmount(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewAPIStack(t)
+	ctx := context.Background()
+	client := sys.APIServer.RPC()
+	sender, recipient := sys.Accounts.User1, sys.Accounts.User2
+	sys.DSL.RegisterUser(ctx, t, sender)
+	sys.DSL.RegisterUser(ctx, t, recipient)
+
+	tx := signERC20Call(ctx, t, client, sender, sys.Tokens.DEMO.Address, packERC20(t, "transfer", recipient.Address, big.NewInt(0)))
+
+	err := client.SendTransaction(ctx, tx)
+	var rpcErr rpc.Error
+	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32602 {
+		t.Fatalf("expected invalid-params error (-32602), got %v (tx %s)", err, tx.Hash().Hex())
+	}
+	if want := "greater than zero"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected %q, got %v", want, err)
+	}
+}
+
 // TestRPC_Call_Allowance verifies that allowance() returns zero: CIP-56 has no
 // allowances, so none is ever granted.
 func TestRPC_Call_Allowance(t *testing.T) {

@@ -16,6 +16,22 @@ import (
 // Decimal holds.
 var ErrAmountTooPrecise = fmt.Errorf("amount has more than %d decimal places", values.DecimalScale)
 
+// ErrNonPositiveAmount reports a transfer of zero or less. A CIP-56 transfer must
+// move a positive amount, although ERC-20 allows zero.
+var ErrNonPositiveAmount = errors.New("amount must be greater than zero")
+
+// CheckTransferAmount returns an error for an amount Canton would reject on every
+// attempt: zero or less, or finer than its Decimal.
+func CheckTransferAmount(amount *big.Int, decimals uint8) error {
+	if amount == nil {
+		return errors.New("amount is required")
+	}
+	if amount.Sign() <= 0 {
+		return ErrNonPositiveAmount
+	}
+	return CheckCantonPrecision(amount, decimals)
+}
+
 // CheckCantonPrecision returns ErrAmountTooPrecise if amount, in base units of a
 // token with the given decimals, has more decimal places than Canton holds.
 // Canton rejects such an amount, and truncating it would move less than the
