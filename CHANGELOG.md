@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/ChainSafe/canton-middleware/compare/v0.11.1...v0.12.0) (2026-12-07)
+
+
+### Features
+
+* **indexer:** reconcile indexer state with the ledger ([#434](https://github.com/ChainSafe/canton-middleware/issues/434)) ([77159bf](https://github.com/ChainSafe/canton-middleware/commit/77159bf4d2244082abcca4aad702f1d6bee9d248))
+
+
+### Bug Fixes
+
+* **ethrpc:** reject transfers finer than Canton's 10 decimals ([#440](https://github.com/ChainSafe/canton-middleware/issues/440)) ([39f48d3](https://github.com/ChainSafe/canton-middleware/commit/39f48d38eda08c6e875d1da51b89750c8704cf47))
+* **token:** USDCx totalSupply from the registry ([#436](https://github.com/ChainSafe/canton-middleware/issues/436)) ([444737e](https://github.com/ChainSafe/canton-middleware/commit/444737e43413f5c4abe33ca90ae96ca0bb61830d))
+
 ## [0.11.1](https://github.com/ChainSafe/canton-middleware/compare/v0.11.0...v0.11.1) (2026-12-07)
 
 
