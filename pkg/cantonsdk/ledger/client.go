@@ -272,35 +272,12 @@ func (c *Client) GetActiveContractsByTemplate(
 		return nil, fmt.Errorf("templateID is required")
 	}
 
-	authCtx := c.AuthContext(ctx)
-
 	filtersByParty := make(map[string]*lapiv2.Filters, len(parties))
 	for _, p := range parties {
-		filtersByParty[p] = &lapiv2.Filters{
-			Cumulative: []*lapiv2.CumulativeFilter{
-				{
-					IdentifierFilter: &lapiv2.CumulativeFilter_TemplateFilter{
-						TemplateFilter: &lapiv2.TemplateFilter{
-							TemplateId: templateID,
-						},
-					},
-				},
-			},
-		}
+		filtersByParty[p] = templateFilters(templateID)
 	}
-
-	stream, err := c.state.GetActiveContracts(authCtx, &lapiv2.GetActiveContractsRequest{
-		ActiveAtOffset: activeAtOffset,
-		EventFormat: &lapiv2.EventFormat{
-			FiltersByParty: filtersByParty,
-			Verbose:        true,
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get active contracts by template: %w", err)
-	}
-
-	return c.collectActiveContracts(stream)
+	return c.activeContracts(ctx, activeAtOffset, &lapiv2.EventFormat{FiltersByParty: filtersByParty, Verbose: true},
+		"failed to get active contracts by template")
 }
 
 func (c *Client) GetActiveContractsByInterface(
@@ -348,6 +325,53 @@ func (c *Client) GetActiveContractsByInterface(
 		return nil, fmt.Errorf("failed to get active contracts: %w", err)
 	}
 
+	return c.collectActiveContracts(stream)
+}
+
+// GetActiveContractsForAnyParty returns the active contracts of the given templates across
+// every party the participant hosts. The auth token needs CanReadAsAnyParty rights.
+func (c *Client) GetActiveContractsForAnyParty(
+	ctx context.Context,
+	activeAtOffset int64,
+	templateIDs ...*lapiv2.Identifier,
+) ([]*lapiv2.CreatedEvent, error) {
+	if activeAtOffset == 0 {
+		return nil, fmt.Errorf("ledger is empty, no contracts exist")
+	}
+	if len(templateIDs) == 0 {
+		return nil, fmt.Errorf("at least one template is required")
+	}
+
+	return c.activeContracts(ctx, activeAtOffset,
+		&lapiv2.EventFormat{FiltersForAnyParty: templateFilters(templateIDs...), Verbose: true},
+		"failed to get active contracts for any party")
+}
+
+// templateFilters matches contracts of any of the given templates.
+func templateFilters(templateIDs ...*lapiv2.Identifier) *lapiv2.Filters {
+	filters := &lapiv2.Filters{}
+	for _, tid := range templateIDs {
+		filters.Cumulative = append(filters.Cumulative, &lapiv2.CumulativeFilter{
+			IdentifierFilter: &lapiv2.CumulativeFilter_TemplateFilter{
+				TemplateFilter: &lapiv2.TemplateFilter{TemplateId: tid},
+			},
+		})
+	}
+	return filters
+}
+
+// activeContracts reads the contracts active at the offset that match the format. errMsg
+// prefixes a failure to open the stream.
+func (c *Client) activeContracts(
+	ctx context.Context, activeAtOffset int64, format *lapiv2.EventFormat, errMsg string,
+) ([]*lapiv2.CreatedEvent, error) {
+	stream, err := c.state.GetActiveContracts(c.AuthContext(ctx), &lapiv2.GetActiveContractsRequest{
+		ActiveAtOffset: activeAtOffset,
+		EventFormat:    format,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", errMsg, err)
+	}
 	return c.collectActiveContracts(stream)
 }
 

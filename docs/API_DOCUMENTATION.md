@@ -434,11 +434,20 @@ zero rather than an error.
 (`pkg/token/erc20.go`), and the write path decodes only `transfer`, so no allowance can ever exist. Zero
 is the true answer, not a stub.
 
-**`totalSupply` reads zero for instruments issued on another participant.** It is computed by summing the
-`Holding` contracts visible to this deployment's issuer party (`pkg/cantonsdk/token/client.go`). For a
-token this deployment issues, that sum is complete. For one issued elsewhere, such as USDCx, the issuer
-party is a stakeholder on nothing, so the sum is zero. That is Canton's privacy model doing its job.
-Please do not file it as a bug.
+**`totalSupply` for an instrument issued on another participant is the issuer's published figure.** For
+a token this deployment issues, supply is computed from the ledger and is complete. For one issued
+elsewhere, such as USDCx, the participant sees only its own users' holdings, so it cannot compute supply;
+that is Canton's privacy model doing its job. With `token_provider.mode: indexer`, the API server
+instead relays the figure the instrument admin publishes through its registry's token-standard metadata
+API (`canton.token.external_tokens`), scaled to the token's configured decimals. The figure is cached for
+an hour, so it can trail the registry's own `totalSupplyAsOf` by that long. After that it is read again,
+which holds a call for at most three seconds, and if that read fails the last figure read keeps being
+served. In `canton` mode such a token still reads zero.
+
+**`totalSupply` returns a JSON-RPC error (`-32000`), not zero, when the supply cannot be read.** That is
+the case for any token while its source is failing, and for a token issued elsewhere until its registry
+has answered once, if the registry publishes no supply, or if no registry is configured for its admin.
+A token this deployment issues that has never been minted reads zero.
 
 ### 5.4 Authentication
 
@@ -457,8 +466,11 @@ Wiring a generic Ethereum library against this endpoint will work for balances a
 elsewhere. Absent entirely: `eth_accounts`, `eth_sendTransaction`, `eth_sign` and `personal_*`; filters
 and subscriptions (`eth_newFilter`, `eth_subscribe`); `eth_feeHistory`, `eth_getStorageAt`,
 `eth_getBlockReceipts`, index-based block lookups and uncles. Rejected at submission: contract deploys,
-any transaction with a non-zero `value`, any calldata that is not `transfer(address,uint256)`, and any
-contract address not in the configured token set.
+any transaction with a non-zero `value`, any calldata that is not `transfer(address,uint256)`, any
+contract address not in the configured token set, a zero amount, and any amount with more than 10 decimal
+places. A CIP-56 transfer must move a positive amount, although ERC-20 allows zero. Canton's `Decimal` holds
+10 decimal places, so for an 18-decimal token such as DEMO or PROMPT the amount in base units must be a
+multiple of 10^8. These amounts are rejected with `-32602` before a transaction hash is issued.
 
 ---
 
@@ -508,9 +520,9 @@ entry: a 403 for a bad signature destroys the prepared transfer exactly as a suc
   accept and withdraw take.
 - **`allowance` is a constant zero** (`pkg/token/erc20.go`). Canton holdings have no allowance, and
   `approve` returns an error. Never gate a transfer on an approval check.
-- **`totalSupply` is zero for instruments issued on another participant.** The participant is not a
-  stakeholder on that issuance, so there is no figure to return. It is correct for instruments this
-  deployment issues.
+- **`totalSupply` for instruments issued on another participant is not computed here.** The participant
+  is not a stakeholder on that issuance, so it relays the figure the issuer's registry publishes
+  (section 5.3). It is computed from the ledger for instruments this deployment issues.
 
 ### 6.4 Caps
 

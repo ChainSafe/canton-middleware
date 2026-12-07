@@ -148,15 +148,14 @@ func (c *Canton2Shim) AllocateParty(ctx context.Context, hint string) (string, e
 // (e.g., USDCx) which fetch input holdings as Utility.Registry.Holding rather than
 // CIP56Holding.
 //
-// Only self-mint (recipientParty == issuer) is supported because the Holding
-// template signatories are {registrar, owner}; for cross-party mints the recipient
-// would also have to authorize, which the devstack issuer cannot do unilaterally.
-// In practice, tests seed the issuer with a balance via self-mint and then use
-// TransferToken to deliver tokens to other parties through the offer/accept flow.
+// The Holding template's signatories are {registrar, owner}, so the recipient
+// co-signs the create and must be the issuer or another party hosted on P2. To
+// fund a party on another participant, self-mint and then use TransferToken,
+// which delivers through the offer/accept flow.
 func (c *Canton2Shim) MintToken(ctx context.Context, recipientParty, tokenSymbol, amount string) error {
+	actAs := []string{c.issuerParty}
 	if recipientParty != c.issuerParty {
-		return fmt.Errorf("MintToken on P2 only supports self-mint to issuer (got recipient %q, issuer %q)",
-			recipientParty, c.issuerParty)
+		actAs = append(actAs, recipientParty)
 	}
 
 	cmd := &lapiv2.Command{
@@ -185,7 +184,7 @@ func (c *Canton2Shim) MintToken(ctx context.Context, recipientParty, tokenSymbol
 			SynchronizerId: c.domainID,
 			CommandId:      "p2-mint-" + uuid.NewString(),
 			UserId:         cantonUserID,
-			ActAs:          []string{c.issuerParty},
+			ActAs:          actAs,
 			Commands:       []*lapiv2.Command{cmd},
 		},
 	})

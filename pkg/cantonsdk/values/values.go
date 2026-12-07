@@ -8,6 +8,10 @@ import (
 	lapiv2 "github.com/chainsafe/canton-middleware/pkg/cantonsdk/lapi/v2"
 )
 
+// DecimalScale is the number of decimal places in Daml's Decimal (Numeric 10).
+// The ledger rejects a Decimal with more rather than rounding it.
+const DecimalScale = 10
+
 // RecordToMap converts a Ledger API record into a map keyed by field label.
 // Fields without labels are ignored.
 func RecordToMap(r *lapiv2.Record) map[string]*lapiv2.Value {
