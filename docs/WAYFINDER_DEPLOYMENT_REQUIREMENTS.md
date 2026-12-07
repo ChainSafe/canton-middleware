@@ -94,7 +94,7 @@ When Wayfinder deploys as the **participant node owner and issuer**, the complet
 #### A. Canton Participant Node
 
 **Required Software:**
-- Canton Distribution - Use `chainsafe/canton:3.4.8` Docker image (or newer)
+- Canton Distribution - Canton 3.4.8 (or newer). The image this repository uses is built from `deployments/canton/Dockerfile`
 - Minimum 8GB RAM, SSD storage
 
 **Configuration File** (similar to `simple-topology.conf`):
