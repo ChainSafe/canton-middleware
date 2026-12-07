@@ -285,7 +285,7 @@ func (d *DSL) ERC20Balance(ctx context.Context, t *testing.T, tokenAddr common.A
 // Withdraw looks up the FingerprintMapping and a suitable holding for the given
 // party and token, then calls InitiateWithdrawal followed by ProcessWithdrawal
 // on the Canton bridge (burning tokens and creating a WithdrawalEvent for the
-// relayer). It returns the WithdrawalRequest contract ID. Requires a full-stack
+// relayer). It returns the WithdrawalEvent contract ID. Requires a full-stack
 // system.
 //
 // partyID and fingerprint are the Party and Fingerprint fields from the user's
@@ -341,11 +341,12 @@ func (d *DSL) Withdraw(ctx context.Context, t *testing.T, partyID, fingerprint, 
 
 	// Exercise ProcessWithdrawal on the WithdrawalRequest — burns tokens on Canton
 	// and creates the WithdrawalEvent that the relayer streams to release on EVM.
-	if _, err := d.canton.ProcessWithdrawal(ctx, withdrawalReqCID); err != nil {
+	withdrawalEventCID, err := d.canton.ProcessWithdrawal(ctx, withdrawalReqCID)
+	if err != nil {
 		t.Fatalf("process withdrawal for party %s: %v", partyID, err)
 	}
 
-	return withdrawalReqCID
+	return withdrawalEventCID
 }
 
 // anvilFundingMu serializes all NewFundedAccount calls so that concurrent

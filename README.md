@@ -28,7 +28,7 @@ Both scripts auto-detect all dynamic configuration (domain IDs, party IDs, contr
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Go | 1.23+ | https://go.dev/dl/ |
+| Go | 1.24+ | https://go.dev/dl/ |
 | Docker | Latest | https://docs.docker.com/get-docker/ |
 | Docker Compose | v2+ | (included with Docker Desktop) |
 | Foundry | Latest | `curl -L https://foundry.paradigm.xyz \| bash && foundryup` |
@@ -274,6 +274,30 @@ go build ./...
 ```bash
 golangci-lint run ./...
 ```
+
+### End-to-end suite
+
+The suite starts the whole stack in Docker (Canton, Anvil, PostgreSQL, API server, indexer and relayer) and
+runs the API, bridge and indexer tests against it. Everything it needs is public; no credentials are required.
+
+Prerequisites: Go 1.24+, Docker with Compose v2 and at least 8 GB of memory, and the
+[Daml SDK](https://docs.digitalasset.com/build/3.4/) 3.4.8.
+
+```bash
+# The contract submodules are referenced over SSH; -c fetches them over HTTPS for this clone.
+git -c url."https://github.com/".insteadOf=git@github.com: clone --recurse-submodules https://github.com/ChainSafe/canton-middleware.git
+cd canton-middleware
+
+curl -sSL https://get.daml.com/ | sh -s -- 3.4.8   # skip if the SDK is installed
+make build-dars                                     # builds the Daml packages the stack deploys
+
+make test-e2e                                       # starts the stack, then runs the three suites
+make devstack-down
+```
+
+The first run builds the Canton image from [`deployments/canton/Dockerfile`](deployments/canton/Dockerfile),
+which downloads Digital Asset's open-source Canton release (about 300 MB). A full run takes about 15 minutes
+in CI. The framework is described in [E2E_TEST_ARCHITECTURE.md](docs/E2E_TEST_ARCHITECTURE.md).
 
 ### Manual Setup
 
