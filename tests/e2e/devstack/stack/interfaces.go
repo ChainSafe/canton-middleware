@@ -101,6 +101,10 @@ type Canton interface {
 	// Returns the WithdrawalEvent contract ID.
 	ProcessWithdrawal(ctx context.Context, withdrawalRequestCID string) (string, error)
 
+	// IsWithdrawalPending reports whether the WithdrawalEvent with the given
+	// contract ID is still active with status Pending.
+	IsWithdrawalPending(ctx context.Context, withdrawalEventCID string) (bool, error)
+
 	// TransferToken finds a CIP56TransferFactory and a suitable CIP56Holding
 	// for senderParty, then exercises TransferFactory_Transfer to move amount
 	// of tokenSymbol to recipientParty. This is a Canton-native operation —
