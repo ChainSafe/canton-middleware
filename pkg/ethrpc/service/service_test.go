@@ -13,6 +13,7 @@ import (
 	"github.com/chainsafe/canton-middleware/pkg/ethrpc"
 	"github.com/chainsafe/canton-middleware/pkg/ethrpc/service"
 	"github.com/chainsafe/canton-middleware/pkg/ethrpc/service/mocks"
+	"github.com/chainsafe/canton-middleware/pkg/token"
 	"github.com/chainsafe/canton-middleware/pkg/user/whitelist"
 	wlmocks "github.com/chainsafe/canton-middleware/pkg/user/whitelist/mocks"
 
@@ -238,6 +239,15 @@ func TestService_Syncing(t *testing.T) {
 
 // ─── SendRawTransaction ───────────────────────────────────────────────────────
 
+// erc20WithDecimals returns an ERC20 mock that only answers Decimals, which
+// SendRawTransaction reads to check the amount's precision.
+func erc20WithDecimals(t *testing.T, decimals uint8) *mocks.ERC20 {
+	t.Helper()
+	m := mocks.NewERC20(t)
+	m.EXPECT().Decimals(mock.Anything).Return(decimals)
+	return m
+}
+
 func TestService_SendRawTransaction(t *testing.T) {
 	chainID := big.NewInt(31337)
 	tokenAddr := common.HexToAddress("0x1000000000000000000000000000000000000001")
@@ -255,7 +265,7 @@ func TestService_SendRawTransaction(t *testing.T) {
 		// ERC20() is called only as a whitelist check; the actual TransferFrom
 		// happens asynchronously in the submitter, not here.
 		mockTokenSvc := mocks.NewTokenService(t)
-		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(mocks.NewERC20(t), nil)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
 
 		svc := newSvc(t, defaultCfg(), store, mockTokenSvc)
 		got, err := svc.SendRawTransaction(context.Background(), hexutil.Bytes(payload))
@@ -280,11 +290,60 @@ func TestService_SendRawTransaction(t *testing.T) {
 		store.AssertNotCalled(t, "InsertMempoolEntry", mock.Anything, mock.Anything)
 	})
 
+	t.Run("amount finer than Canton's 10 decimals is rejected without touching mempool", func(t *testing.T) {
+		// 0.5 tokens plus one base unit of an 18-decimal token.
+		fine := new(big.Int).Add(big.NewInt(500_000_000_000_000_000), big.NewInt(1))
+		payload, _ := buildSignedTransferTx(t, chainID, tokenAddr, recipient, fine)
+
+		mockTokenSvc := mocks.NewTokenService(t)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
+
+		// Store mock with no expectations: nothing may be queued.
+		store := mocks.NewStore(t)
+
+		svc := newSvc(t, defaultCfg(), store, mockTokenSvc)
+		_, err := svc.SendRawTransaction(context.Background(), hexutil.Bytes(payload))
+		require.ErrorIs(t, err, token.ErrAmountTooPrecise)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+		assert.Contains(t, err.Error(), "0.500000000000000001")
+	})
+
+	t.Run("zero amount is rejected without touching mempool", func(t *testing.T) {
+		payload, _ := buildSignedTransferTx(t, chainID, tokenAddr, recipient, big.NewInt(0))
+
+		mockTokenSvc := mocks.NewTokenService(t)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
+
+		// Store mock with no expectations: nothing may be queued.
+		store := mocks.NewStore(t)
+
+		svc := newSvc(t, defaultCfg(), store, mockTokenSvc)
+		_, err := svc.SendRawTransaction(context.Background(), hexutil.Bytes(payload))
+		require.ErrorIs(t, err, token.ErrNonPositiveAmount)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("token with at most 10 decimals accepts any amount", func(t *testing.T) {
+		// One base unit of a 6-decimal token such as USDCx.
+		payload, expectedHash := buildSignedTransferTx(t, chainID, tokenAddr, recipient, big.NewInt(1))
+
+		mockTokenSvc := mocks.NewTokenService(t)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 6), nil)
+
+		store := mocks.NewStore(t)
+		store.EXPECT().InsertMempoolEntry(mock.Anything, mock.Anything).Return(nil)
+
+		svc := newSvc(t, defaultCfg(), store, mockTokenSvc)
+		got, err := svc.SendRawTransaction(context.Background(), hexutil.Bytes(payload))
+		require.NoError(t, err)
+		assert.Equal(t, expectedHash, got)
+	})
+
 	t.Run("InsertMempoolEntry error propagates as DependencyFailure", func(t *testing.T) {
 		payload, _ := buildSignedTransferTx(t, chainID, tokenAddr, recipient, amount)
 
 		mockTokenSvc := mocks.NewTokenService(t)
-		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(mocks.NewERC20(t), nil)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
 
 		store := mocks.NewStore(t)
 		store.EXPECT().InsertMempoolEntry(mock.Anything, mock.Anything).Return(errors.New("db error"))
@@ -299,7 +358,7 @@ func TestService_SendRawTransaction(t *testing.T) {
 		payload, expectedHash := buildSignedTransferTx(t, chainID, tokenAddr, recipient, amount)
 
 		mockTokenSvc := mocks.NewTokenService(t)
-		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(mocks.NewERC20(t), nil)
+		mockTokenSvc.EXPECT().ERC20(tokenAddr).Return(erc20WithDecimals(t, 18), nil)
 
 		store := mocks.NewStore(t)
 		store.EXPECT().InsertMempoolEntry(mock.Anything, mock.Anything).Return(nil)
@@ -349,10 +408,10 @@ func TestService_SendRawTransaction(t *testing.T) {
 		// Regression guard: the whole point of the async path is that
 		// SendRawTransaction must never wait on Canton. If ERC20.TransferFrom
 		// ever gets wired back in here, this test will fail because the mock
-		// is left bare with no expectations.
+		// expects only Decimals, a config read for the precision check.
 		payload, _ := buildSignedTransferTx(t, chainID, tokenAddr, recipient, amount)
 
-		mockERC20 := mocks.NewERC20(t)
+		mockERC20 := erc20WithDecimals(t, 18)
 		// No TransferFrom expectation — calling it would fail the mock.
 
 		mockTokenSvc := mocks.NewTokenService(t)

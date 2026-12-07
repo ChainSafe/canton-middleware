@@ -5,10 +5,14 @@ package token_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 	"github.com/chainsafe/canton-middleware/pkg/token"
@@ -384,6 +388,83 @@ func TestERC20_TransferFrom(t *testing.T) {
 		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "canton transfer failed")
+		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
+	})
+
+	t.Run("amount finer than Canton's 10 decimals is rejected before Canton", func(t *testing.T) {
+		// Neither the user store nor Canton may be consulted.
+		svc := token.NewTokenService(newCfg(), nil, mocks.NewUserStore(t), mocks.NewToken(t))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		fine := *new(big.Int).Add(big.NewInt(500_000_000_000_000_000), big.NewInt(1))
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, fine)
+		require.ErrorIs(t, err, token.ErrAmountTooPrecise)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("zero amount is rejected before Canton", func(t *testing.T) {
+		// Already-queued entries reach this path; a client error fails them instead
+		// of retrying. Neither the user store nor Canton may be consulted.
+		svc := token.NewTokenService(newCfg(), nil, mocks.NewUserStore(t), mocks.NewToken(t))
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, *big.NewInt(0))
+		require.ErrorIs(t, err, token.ErrNonPositiveAmount)
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("canton COMMAND_PREPROCESSING_FAILED is a client error", func(t *testing.T) {
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		// Wrapped the way the SDK returns it from PrepareSubmission.
+		rejected := fmt.Errorf("prepare submission: %w",
+			status.Error(codes.InvalidArgument, "COMMAND_PREPROCESSING_FAILED(8,0): Cannot represent 1.00000000001 as (Numeric 10)"))
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).Return("", rejected)
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "canton rejected transfer")
+		assert.True(t, apperr.Is(err, apperr.CategoryDataError))
+	})
+
+	t.Run("other canton INVALID_ARGUMENT stays a dependency failure", func(t *testing.T) {
+		// Only a preprocessing failure is known to be final; anything else keeps retrying.
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).
+			Return("", fmt.Errorf("prepare submission: %w", status.Error(codes.InvalidArgument, "INVALID_FIELD(8,0): some other field")))
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
+		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
+	})
+
+	t.Run("canton UNAVAILABLE stays a dependency failure", func(t *testing.T) {
+		userStore := mocks.NewUserStore(t)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, fromAddr.Hex()).Return(promptUser(), nil)
+		userStore.EXPECT().GetUserByEVMAddress(mock.Anything, toAddr.Hex()).Return(demoUser(), nil)
+
+		cantonToken := mocks.NewToken(t)
+		cantonToken.EXPECT().TransferByFingerprint(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "PROMPT", 30*24*time.Hour).
+			Return("", fmt.Errorf("prepare submission: %w", status.Error(codes.Unavailable, "participant down")))
+
+		svc := token.NewTokenService(newCfg(), nil, userStore, cantonToken)
+		erc20 := token.NewERC20(promptAddr, svc)
+
+		_, err := erc20.TransferFrom(ctx, "test-cmd", fromAddr, toAddr, amount)
+		require.Error(t, err)
 		assert.True(t, apperr.Is(err, apperr.CategoryDependencyFailure))
 	})
 }
