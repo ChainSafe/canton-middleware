@@ -8,6 +8,7 @@ on:
       - 'tests/e2e/**'
       - '.github/workflows/e2e.yml'
       - 'docker-compose.yaml'
+      - 'deployments/canton/**'
       - 'Makefile'
       - 'contracts/**'
       - 'go.mod'
@@ -27,35 +28,16 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Configure git SSH to HTTPS rewrite
-        # canton-erc20 and ethereum-wayfinder submodules use SSH URLs (git@github.com:).
-        # actions/checkout cannot authenticate SSH URLs via its token: input, so we
-        # rewrite them to HTTPS globally before the recursive submodule checkout.
-        run: git config --global url."https://${{ secrets.GH_PAT }}@github.com/".insteadOf "git@github.com:"
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ secrets.GH_PAT }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.24"
           cache: true
-
-      - name: Checkout canton-docker repository
-        uses: actions/checkout@v4
-        with:
-          repository: chainsafe/canton-docker
-          token: ${{ secrets.GH_PAT }}
-          path: canton-docker
-
-      - name: Build Canton Docker image
-        run: |
-          cd canton-docker
-          ./build_contianer.sh
 
       - name: Download dependencies
         run: go mod download

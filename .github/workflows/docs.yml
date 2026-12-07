@@ -29,12 +29,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # canton-erc20 is public, so its SSH submodule URL is rewritten to plain HTTPS (no token).
       # Only this submodule is needed; the Foundry ones are skipped.
       - name: Checkout canton-erc20 docs
-        run: |
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init contracts/canton-erc20
+        run: git submodule update --init contracts/canton-erc20
 
       - name: Checkout canton-snap docs
         uses: actions/checkout@v4
