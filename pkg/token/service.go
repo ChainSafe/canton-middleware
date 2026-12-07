@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
 
 	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 	canton "github.com/chainsafe/canton-middleware/pkg/cantonsdk/token"
@@ -46,6 +47,19 @@ type Service struct {
 	provider     Provider
 	userStore    UserStore
 	cantonClient canton.Token
+	logger       *zap.Logger
+}
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithLogger sets the logger. Without it the Service does not log.
+func WithLogger(logger *zap.Logger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
 }
 
 // NewTokenService creates a Service.
@@ -54,13 +68,19 @@ func NewTokenService(
 	provider Provider,
 	userStore UserStore,
 	cantonClient canton.Token,
+	opts ...Option,
 ) *Service {
-	return &Service{
+	s := &Service{
 		cfg:          cfg,
 		provider:     provider,
 		userStore:    userStore,
 		cantonClient: cantonClient,
+		logger:       zap.NewNop(),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // GetSupportedTokens returns a cursor-paginated list of supported tokens sorted by address.
