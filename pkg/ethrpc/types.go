@@ -55,13 +55,155 @@ type RPCBlock struct {
 	BaseFeePerGas    *hexutil.Big     `json:"baseFeePerGas,omitempty"`
 }
 
-// FilterQuery represents the filter for eth_getLogs
+const (
+	// MaxLogTopics is the number of indexed topic positions an EVM log carries.
+	MaxLogTopics = 4
+	// MaxLogResults caps one eth_getLogs response; larger queries are refused.
+	MaxLogResults = 10000
+	// maxFilterValues bounds the addresses, and the hashes per topic position, in one filter.
+	maxFilterValues = 1000
+)
+
+// ErrTooManyLogs is returned when a log query matches more than MaxLogResults
+// logs. It carries EIP-1474's -32005 "limit exceeded" code, which log-fetching
+// clients take as a cue to split the block range.
+var ErrTooManyLogs error = tooManyLogsError{}
+
+type tooManyLogsError struct{}
+
+func (tooManyLogsError) Error() string {
+	return fmt.Sprintf("query returned more than %d results; narrow the block range or filters", MaxLogResults)
+}
+
+// ErrorCode implements go-ethereum's rpc.Error.
+func (tooManyLogsError) ErrorCode() int { return -32005 }
+
+// FilterQuery is the eth_getLogs filter. Addresses match as OR. Each Topics
+// position matches as OR and positions match as AND; an empty list or position
+// matches anything.
 type FilterQuery struct {
-	BlockHash *common.Hash `json:"blockHash,omitempty"`
-	FromBlock *BlockTag    `json:"fromBlock,omitempty"`
-	ToBlock   *BlockTag    `json:"toBlock,omitempty"`
-	Address   any          `json:"address,omitempty"` // single address or array
-	Topics    []any        `json:"topics,omitempty"`
+	BlockHash *common.Hash
+	FromBlock *BlockTag
+	ToBlock   *BlockTag
+	Addresses []common.Address
+	Topics    [][]common.Hash
+}
+
+// UnmarshalJSON decodes the standard filter object: address is one address or
+// an array, and each topic position is null, one hash or an array of hashes.
+func (q *FilterQuery) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		BlockHash *common.Hash      `json:"blockHash"`
+		FromBlock *BlockTag         `json:"fromBlock"`
+		ToBlock   *BlockTag         `json:"toBlock"`
+		Address   json.RawMessage   `json:"address"`
+		Topics    []json.RawMessage `json:"topics"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.BlockHash != nil && (raw.FromBlock != nil || raw.ToBlock != nil) {
+		return errors.New("cannot specify both blockHash and fromBlock/toBlock")
+	}
+
+	addresses, err := decodeFilterAddresses(raw.Address)
+	if err != nil {
+		return err
+	}
+
+	if len(raw.Topics) > MaxLogTopics {
+		return fmt.Errorf("too many topic positions: %d, the maximum is %d", len(raw.Topics), MaxLogTopics)
+	}
+	topics := make([][]common.Hash, len(raw.Topics))
+	for i, position := range raw.Topics {
+		if topics[i], err = decodeTopicPosition(position); err != nil {
+			return fmt.Errorf("topics[%d]: %w", i, err)
+		}
+	}
+
+	*q = FilterQuery{
+		BlockHash: raw.BlockHash,
+		FromBlock: raw.FromBlock,
+		ToBlock:   raw.ToBlock,
+		Addresses: addresses,
+		Topics:    topics,
+	}
+	return nil
+}
+
+// decodeFilterAddresses accepts null, one address, or an array of addresses.
+func decodeFilterAddresses(raw json.RawMessage) ([]common.Address, error) {
+	if isJSONNull(raw) {
+		return nil, nil
+	}
+	if !isJSONArray(raw) {
+		var addr common.Address
+		if err := json.Unmarshal(raw, &addr); err != nil {
+			return nil, fmt.Errorf("invalid address: %w", err)
+		}
+		return []common.Address{addr}, nil
+	}
+	var addrs []common.Address
+	if err := json.Unmarshal(raw, &addrs); err != nil {
+		return nil, fmt.Errorf("invalid address: %w", err)
+	}
+	if len(addrs) > maxFilterValues {
+		return nil, fmt.Errorf("too many addresses: %d, the maximum is %d", len(addrs), maxFilterValues)
+	}
+	return addrs, nil
+}
+
+// decodeTopicPosition accepts null, one hash, or an array of hashes. A null
+// inside the array makes the whole position a wildcard, as in go-ethereum.
+func decodeTopicPosition(raw json.RawMessage) ([]common.Hash, error) {
+	if isJSONNull(raw) {
+		return nil, nil
+	}
+	if !isJSONArray(raw) {
+		var h common.Hash
+		if err := json.Unmarshal(raw, &h); err != nil {
+			return nil, fmt.Errorf("invalid topic: %w", err)
+		}
+		return []common.Hash{h}, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("invalid topic: %w", err)
+	}
+	if len(items) > maxFilterValues {
+		return nil, fmt.Errorf("too many topics: %d, the maximum is %d", len(items), maxFilterValues)
+	}
+	hashes := make([]common.Hash, 0, len(items))
+	for _, item := range items {
+		if isJSONNull(item) {
+			return nil, nil
+		}
+		var h common.Hash
+		if err := json.Unmarshal(item, &h); err != nil {
+			return nil, fmt.Errorf("invalid topic: %w", err)
+		}
+		hashes = append(hashes, h)
+	}
+	return hashes, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed == "" || trimmed == "null"
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	return strings.HasPrefix(strings.TrimSpace(string(raw)), "[")
+}
+
+// LogFilter is a resolved eth_getLogs query for the log store. Empty lists
+// match anything; a non-nil BlockHash replaces the block range.
+type LogFilter struct {
+	Addresses [][]byte
+	Topics    [MaxLogTopics][][]byte
+	BlockHash []byte
+	FromBlock uint64
+	ToBlock   uint64
 }
 
 // BlockTag is an eth_getLogs block bound: a hex block number or a block tag.

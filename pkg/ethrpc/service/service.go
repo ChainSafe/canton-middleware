@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -31,7 +32,7 @@ type Store interface {
 	GetEvmTransactionCount(ctx context.Context, fromAddress string) (uint64, error)
 	GetEvmTransaction(ctx context.Context, txHash []byte) (*ethrpc.EvmTransaction, error)
 	GetEvmLogsByTxHash(ctx context.Context, txHash []byte) ([]*ethrpc.EvmLog, error)
-	GetEvmLogs(ctx context.Context, address []byte, topic0 []byte, fromBlock, toBlock uint64) ([]*ethrpc.EvmLog, error)
+	GetEvmLogs(ctx context.Context, filter *ethrpc.LogFilter) ([]*ethrpc.EvmLog, error)
 	GetBlockNumberByHash(ctx context.Context, blockHash []byte) (uint64, error)
 
 	// InsertMempoolEntry records a new transfer intent with status=pending.
@@ -495,44 +496,51 @@ func (s *ethService) callAllowance(ctx context.Context, data []byte, erc20 token
 }
 
 func (s *ethService) GetLogs(ctx context.Context, query ethrpc.FilterQuery) ([]*types.Log, error) {
-	latest, err := s.store.GetLatestEvmBlockNumber(ctx)
-	if err != nil {
-		return nil, apperr.DependencyError(err, "get latest EVM block number for logs")
+	// JSON decoding enforces these too; repeat them for direct Go callers.
+	if len(query.Topics) > ethrpc.MaxLogTopics {
+		err := fmt.Errorf("too many topic positions: %d, the maximum is %d", len(query.Topics), ethrpc.MaxLogTopics)
+		return nil, apperr.BadRequestError(err, err.Error())
 	}
-	// An omitted fromBlock covers the whole chain. Block tags and an omitted
-	// toBlock resolve to the latest mined block, the last one with logs.
-	var fromBlock uint64
-	if query.FromBlock != nil {
-		fromBlock = resolveBlockTag(query.FromBlock, latest)
+	if query.BlockHash != nil && (query.FromBlock != nil || query.ToBlock != nil) {
+		err := errors.New("cannot specify both blockHash and fromBlock/toBlock")
+		return nil, apperr.BadRequestError(err, err.Error())
 	}
-	toBlock := resolveBlockTag(query.ToBlock, latest)
 
-	var addressFilter []byte
-	if query.Address != nil {
-		switch addr := query.Address.(type) {
-		case string:
-			addressFilter = common.HexToAddress(addr).Bytes()
-		case common.Address:
-			addressFilter = addr.Bytes()
+	var filter ethrpc.LogFilter
+	for _, addr := range query.Addresses {
+		filter.Addresses = append(filter.Addresses, addr.Bytes())
+	}
+	for i, position := range query.Topics {
+		for _, topic := range position {
+			filter.Topics[i] = append(filter.Topics[i], topic.Bytes())
 		}
 	}
 
-	var topic0Filter []byte
-	if len(query.Topics) > 0 && query.Topics[0] != nil {
-		switch t := query.Topics[0].(type) {
-		case string:
-			topic0Filter = common.HexToHash(t).Bytes()
-		case common.Hash:
-			topic0Filter = t.Bytes()
+	if query.BlockHash != nil {
+		// An unknown hash matches nothing. Blocks without transactions have valid
+		// hashes but no stored row, so they can't be told apart from unknown ones.
+		filter.BlockHash = query.BlockHash.Bytes()
+	} else {
+		empty, err := s.resolveLogRange(ctx, query.FromBlock, query.ToBlock, &filter)
+		if err != nil {
+			return nil, err
+		}
+		if empty {
+			return []*types.Log{}, nil
 		}
 	}
 
-	dbLogs, err := s.store.GetEvmLogs(ctx, addressFilter, topic0Filter, fromBlock, toBlock)
+	dbLogs, err := s.store.GetEvmLogs(ctx, &filter)
+	if errors.Is(err, ethrpc.ErrTooManyLogs) {
+		// Unwrapped, because the RPC server reads the -32005 code by type assertion.
+		return nil, ethrpc.ErrTooManyLogs
+	}
 	if err != nil {
 		return nil, apperr.DependencyError(err, "get EVM logs")
 	}
 
-	var logs []*types.Log
+	// Never nil, so an empty result encodes as [] rather than null.
+	logs := make([]*types.Log, 0, len(dbLogs))
 	for _, dbLog := range dbLogs {
 		log := &types.Log{
 			Address:        common.BytesToAddress(dbLog.Address),
@@ -551,6 +559,34 @@ func (s *ethService) GetLogs(ctx context.Context, query ethrpc.FilterQuery) ([]*
 		logs = append(logs, log)
 	}
 	return logs, nil
+}
+
+// resolveLogRange sets the filter's block range and reports whether it can hold
+// no logs. An omitted fromBlock covers the whole chain; tags and an omitted
+// toBlock resolve to the latest mined block, the last one with logs.
+func (s *ethService) resolveLogRange(ctx context.Context, from, to *ethrpc.BlockTag, filter *ethrpc.LogFilter) (bool, error) {
+	usesTag := to == nil || to.Number == nil || (from != nil && from.Number == nil)
+	var latest uint64
+	if usesTag {
+		var err error
+		if latest, err = s.store.GetLatestEvmBlockNumber(ctx); err != nil {
+			return false, apperr.DependencyError(err, "get latest EVM block number for logs")
+		}
+	}
+	if from != nil {
+		filter.FromBlock = resolveBlockTag(from, latest)
+	}
+	filter.ToBlock = resolveBlockTag(to, latest)
+	if filter.FromBlock <= filter.ToBlock {
+		return false, nil
+	}
+	// eth_blockNumber runs ahead of the latest mined block, so a range that ends
+	// at a tag can look inverted. It holds no logs yet, which isn't an error.
+	if usesTag {
+		return true, nil
+	}
+	err := fmt.Errorf("invalid block range: fromBlock %d is after toBlock %d", filter.FromBlock, filter.ToBlock)
+	return false, apperr.BadRequestError(err, err.Error())
 }
 
 // resolveBlockTag returns the block number of an eth_getLogs bound; tags and an

@@ -21,8 +21,12 @@ import (
 
 func TestCantonSource_ExtractOffset(t *testing.T) {
 	source := engine.NewCantonSource(nil, "0xtoken", relayer.ChainCanton, engine.NewNopMetrics())
-	if got := source.ExtractOffset(&relayer.Event{ID: "12345-0"}); got != "12345" {
-		t.Fatalf("expected offset 12345, got %q", got)
+	// The offset before the event's transaction, so a restart replays its siblings.
+	if got := source.ExtractOffset(&relayer.Event{ID: "12345-0"}); got != "12344" {
+		t.Fatalf("expected offset 12344, got %q", got)
+	}
+	if got := source.ExtractOffset(&relayer.Event{ID: "1-0"}); got != "0" {
+		t.Fatalf("expected offset 0, got %q", got)
 	}
 	if got := source.ExtractOffset(&relayer.Event{ID: "bad"}); got != "" {
 		t.Fatalf("expected empty offset for malformed event id, got %q", got)
@@ -74,6 +78,34 @@ func TestCantonSource_StreamEvents_MapsWithdrawalAndSignalsUnexpectedClose(t *te
 	}
 }
 
+func TestCantonSource_StreamEvents_ExitsWhenConsumerStopsReading(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	bridgeClient := relayermocks.NewCantonBridge(t)
+	withdrawalCh := make(chan *bridgesdk.WithdrawalEvent, 2)
+	withdrawalCh <- &bridgesdk.WithdrawalEvent{ContractID: "cid-1", EventID: "51-0"}
+	withdrawalCh <- &bridgesdk.WithdrawalEvent{ContractID: "cid-2", EventID: "51-1"}
+
+	bridgeClient.EXPECT().StreamWithdrawalEvents(mock.Anything, "50").Return((<-chan *bridgesdk.WithdrawalEvent)(withdrawalCh))
+
+	source := engine.NewCantonSource(bridgeClient, "0xtoken", relayer.ChainCanton, engine.NewNopMetrics())
+	eventCh, _ := source.StreamEvents(ctx, "50")
+
+	// The processor returned early and reads nothing more. Canceling must let the
+	// source goroutine exit rather than stay blocked on its send. With no reader,
+	// cancellation is the only ready case, so the next receive must see the
+	// channel closed, not a send that was still pending.
+	cancel()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case ev, ok := <-eventCh:
+		if ok {
+			t.Fatalf("source was still blocked sending %+v after cancellation", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("source goroutine did not exit after cancellation")
+	}
+}
+
 func TestCantonSource_StreamEvents_ContextCancellationDoesNotReportCloseError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	bridgeClient := relayermocks.NewCantonBridge(t)
@@ -101,8 +133,13 @@ func TestEthereumSource_ExtractOffset(t *testing.T) {
 	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 0}); got != "" {
 		t.Fatalf("expected empty offset for block 0, got %q", got)
 	}
-	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123}); got != "123" {
-		t.Fatalf("expected offset 123, got %q", got)
+	// A deposit's block may hold more deposits: persist the block before it.
+	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123}); got != "122" {
+		t.Fatalf("expected offset 122 for a deposit, got %q", got)
+	}
+	// A checkpoint marks a fully scanned range: persist its block.
+	if got := src.ExtractOffset(&relayer.Event{SourceBlockNumber: 123, Checkpoint: true}); got != "123" {
+		t.Fatalf("expected offset 123 for a checkpoint, got %q", got)
 	}
 }
 
