@@ -217,9 +217,9 @@ func (s *PGStore) ApplyBalanceDelta(ctx context.Context, partyID, instrumentAdmi
 
 // ─── holding methods ────────────────────────────────────────────────────────
 
-// InsertHolding records an active holding contract.
-// Idempotent by ContractID — replayed CREATED events return no error.
-func (s *PGStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) error {
+// InsertHolding records an active holding contract and reports whether a row
+// was inserted. Idempotent by ContractID: a replayed CREATED event returns false.
+func (s *PGStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) (bool, error) {
 	dao := &HoldingDao{
 		ContractID:      h.ContractID,
 		Owner:           h.Owner,
@@ -228,15 +228,20 @@ func (s *PGStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) e
 		Amount:          h.Amount,
 		LedgerOffset:    h.LedgerOffset,
 		Locked:          h.Locked,
+		Kind:            toHoldingKind(h.Kind),
 	}
-	_, err := s.db.NewInsert().
+	result, err := s.db.NewInsert().
 		Model(dao).
 		On("CONFLICT (contract_id) DO NOTHING").
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("insert holding: %w", err)
+		return false, fmt.Errorf("insert holding: %w", err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("insert holding rows affected: %w", err)
+	}
+	return n > 0, nil
 }
 
 // TakeHolding deletes the holding row matching contractID and returns its
@@ -268,6 +273,7 @@ func (s *PGStore) TakeHolding(ctx context.Context, contractID string) (h indexer
 		Amount:          dao.Amount,
 		LedgerOffset:    dao.LedgerOffset,
 		Locked:          dao.Locked,
+		Kind:            fromHoldingKind(dao.Kind),
 	}, true, nil
 }
 

@@ -497,8 +497,32 @@ func TestProcessor_Run_UnlockedHoldingCreated_Tracked(t *testing.T) {
 	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(13, h)))
 
 	setupRunInTx(store)
-	store.EXPECT().InsertHolding(mock.Anything, h).Return(nil)
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil)
 	store.EXPECT().ApplyBalanceDelta(mock.Anything, testRecipient, testInstrumentAdmin, testInstrumentID, testAmount).Return(nil)
+	store.EXPECT().SaveOffset(mock.Anything, int64(13)).Return(nil)
+
+	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+}
+
+func TestProcessor_Run_ReplayedHoldingCreated_BalanceNotCountedAgain(t *testing.T) {
+	store := mocks.NewStore(t)
+	fetcher := mocks.NewEventFetcher(t)
+	h := &indexer.HoldingChange{
+		ContractID:      "holding-1",
+		Owner:           testRecipient,
+		InstrumentAdmin: testInstrumentAdmin,
+		InstrumentID:    testInstrumentID,
+		Amount:          testAmount,
+		LedgerOffset:    13,
+	}
+
+	store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+	fetcher.EXPECT().Start(mock.Anything, int64(0))
+	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(13, h)))
+
+	setupRunInTx(store)
+	// The row already exists, so no ApplyBalanceDelta: the strict mock fails on one.
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(false, nil)
 	store.EXPECT().SaveOffset(mock.Anything, int64(13)).Return(nil)
 
 	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
@@ -554,7 +578,7 @@ func TestProcessor_Run_CIP56HoldingCreated_StoredWithoutBalanceChange(t *testing
 		fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(15, h)))
 
 		setupRunInTx(store)
-		store.EXPECT().InsertHolding(mock.Anything, h).Return(nil)
+		store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil)
 		store.EXPECT().SaveOffset(mock.Anything, int64(15)).Return(nil)
 
 		require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
@@ -614,7 +638,7 @@ func TestProcessor_Run_CIP56Mint_BalanceCountedOnce(t *testing.T) {
 	fetcher.EXPECT().Events().Return(feedCh(&streaming.Batch[any]{Offset: 17, UpdateID: "update-mint", Items: []any{h, ev}}))
 
 	setupRunInTx(store)
-	store.EXPECT().InsertHolding(mock.Anything, h).Return(nil).Once()
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil).Once()
 	store.EXPECT().InsertEvent(mock.Anything, ev).Return(true, nil)
 	store.EXPECT().UpsertToken(mock.Anything, mock.Anything).Return(nil)
 	store.EXPECT().ApplySupplyDelta(mock.Anything, testInstrumentAdmin, testInstrumentID, testAmount).Return(nil)

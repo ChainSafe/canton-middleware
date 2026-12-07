@@ -96,8 +96,8 @@ type Store interface {
 
 	// InsertHolding records an active holding contract so its amount and owner can
 	// be recovered when the contract is later archived (archive events carry only
-	// the contract ID). Idempotent on ContractID.
-	InsertHolding(ctx context.Context, h *indexer.HoldingChange) error
+	// the contract ID). Idempotent on ContractID: inserted is false on a replay.
+	InsertHolding(ctx context.Context, h *indexer.HoldingChange) (inserted bool, err error)
 
 	// TakeHolding deletes the row for contractID and returns the stored owner/
 	// instrument/amount needed to decrement the matching balance on archive.
@@ -394,8 +394,13 @@ func (p *Processor) processHoldingChange(ctx context.Context, tx Store, h *index
 		// the funds and is restored only if the offer is claimed back.
 		return nil
 	}
-	if err := tx.InsertHolding(ctx, h); err != nil {
+	inserted, err := tx.InsertHolding(ctx, h)
+	if err != nil {
 		return fmt.Errorf("insert holding %s: %w", h.ContractID, err)
+	}
+	if !inserted {
+		// Replayed CREATED event: the balance already includes this holding.
+		return nil
 	}
 	if err := tx.ApplyBalanceDelta(ctx, h.Owner, h.InstrumentAdmin, h.InstrumentID, h.Amount); err != nil {
 		return fmt.Errorf("apply holding create delta: %w", err)
@@ -417,7 +422,7 @@ func processCIP56Holding(ctx context.Context, tx Store, h *indexer.HoldingChange
 		// A holding from a package version that predates instrumentId.
 		return nil
 	}
-	if err := tx.InsertHolding(ctx, h); err != nil {
+	if _, err := tx.InsertHolding(ctx, h); err != nil {
 		return fmt.Errorf("insert holding %s: %w", h.ContractID, err)
 	}
 	return nil

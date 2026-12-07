@@ -145,15 +145,15 @@ func (s *instrumentedWriteStore) FinalizeTransfer(ctx context.Context, contractI
 	return err
 }
 
-func (s *instrumentedWriteStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) error {
+func (s *instrumentedWriteStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) (bool, error) {
 	timer := prometheus.NewTimer(s.metrics.ObserveQueryDuration(OpInsertHolding))
 	defer timer.ObserveDuration()
 
-	err := s.inner.InsertHolding(ctx, h)
+	inserted, err := s.inner.InsertHolding(ctx, h)
 	if err != nil {
 		s.metrics.IncErrors(OpInsertHolding)
 	}
-	return err
+	return inserted, err
 }
 
 func (s *instrumentedWriteStore) TakeHolding(ctx context.Context, contractID string) (indexer.HoldingChange, bool, error) {
@@ -244,15 +244,15 @@ func (s *InstrumentedStore) FinalizeTransfer(ctx context.Context, contractID, st
 	return err
 }
 
-func (s *InstrumentedStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) error {
+func (s *InstrumentedStore) InsertHolding(ctx context.Context, h *indexer.HoldingChange) (bool, error) {
 	timer := prometheus.NewTimer(s.metrics.ObserveQueryDuration(OpInsertHolding))
 	defer timer.ObserveDuration()
 
-	err := s.inner.InsertHolding(ctx, h)
+	inserted, err := s.inner.InsertHolding(ctx, h)
 	if err != nil {
 		s.metrics.IncErrors(OpInsertHolding)
 	}
-	return err
+	return inserted, err
 }
 
 func (s *InstrumentedStore) TakeHolding(ctx context.Context, contractID string) (indexer.HoldingChange, bool, error) {

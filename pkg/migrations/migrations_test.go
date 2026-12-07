@@ -297,7 +297,8 @@ func TestIndexerDBMigrations_HoldingsLockedOnExistingRows(t *testing.T) {
 	if err := db.NewSelect().Model(&h).Where("contract_id = ?", "legacy").Scan(ctx); err != nil {
 		t.Fatalf("failed to read the legacy holding: %v", err)
 	}
-	if h.Locked || h.Amount != "5" {
-		t.Errorf("legacy holding after migration: got locked=%v amount=%q, want locked=false amount=5", h.Locked, h.Amount)
+	if h.Locked || h.Kind != "registry" || h.Amount != "5" {
+		t.Errorf("legacy holding after migration: got locked=%v kind=%q amount=%q, want locked=false kind=registry amount=5",
+			h.Locked, h.Kind, h.Amount)
 	}
 }

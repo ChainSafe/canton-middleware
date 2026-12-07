@@ -141,7 +141,7 @@ type ParsedEvent struct {
 // themselves to keep indexer_balances consistent for USDCx and similar instruments.
 type HoldingChange struct {
 	// Kind is the holding template the event belongs to; the zero value is a
-	// Utility.Registry holding. It is not stored.
+	// Utility.Registry holding.
 	Kind         HoldingKind
 	ContractID   string
 	IsArchived   bool

@@ -76,6 +76,27 @@ type HoldingDao struct {
 	Amount          string `bun:",notnull,type:text"`
 	LedgerOffset    int64  `bun:",notnull"`
 	Locked          bool   `bun:",notnull,default:false"`
+	Kind            string `bun:",notnull,type:varchar(16),default:'registry'"`
+}
+
+// Values of HoldingDao.Kind.
+const (
+	holdingKindRegistry = "registry"
+	holdingKindCIP56    = "cip56"
+)
+
+func toHoldingKind(k indexer.HoldingKind) string {
+	if k == indexer.HoldingKindCIP56 {
+		return holdingKindCIP56
+	}
+	return holdingKindRegistry
+}
+
+func fromHoldingKind(k string) indexer.HoldingKind {
+	if k == holdingKindCIP56 {
+		return indexer.HoldingKindCIP56
+	}
+	return indexer.HoldingKindRegistry
 }
 
 // TransferDao maps to the 'indexer_transfers' table — the generalized transfer

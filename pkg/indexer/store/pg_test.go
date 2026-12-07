@@ -991,12 +991,14 @@ func TestPGStore_InsertTakeHolding(t *testing.T) {
 	ctx, s := setupIndexerStore(t)
 
 	h := makeHolding("h-1", "alice", "admin-1", "DEMO", "40", 7, true)
-	if err := s.InsertHolding(ctx, h); err != nil {
-		t.Fatalf("InsertHolding failed: %v", err)
+	h.Kind = indexer.HoldingKindCIP56
+	if inserted, err := s.InsertHolding(ctx, h); err != nil || !inserted {
+		t.Fatalf("InsertHolding: want inserted=true err=nil, got inserted=%v err=%v", inserted, err)
 	}
-	// A replayed CREATED event must not overwrite the stored row.
-	if err := s.InsertHolding(ctx, makeHolding("h-1", "alice", "admin-1", "DEMO", "999", 8, false)); err != nil {
-		t.Fatalf("replayed InsertHolding failed: %v", err)
+	// A replayed CREATED event must not overwrite the stored row, and reports no insert.
+	replay := makeHolding("h-1", "alice", "admin-1", "DEMO", "999", 8, false)
+	if inserted, err := s.InsertHolding(ctx, replay); err != nil || inserted {
+		t.Fatalf("replayed InsertHolding: want inserted=false err=nil, got inserted=%v err=%v", inserted, err)
 	}
 
 	got, ok, err := s.TakeHolding(ctx, "h-1")
@@ -1023,7 +1025,7 @@ func TestPGStore_ListHoldings(t *testing.T) {
 		makeHolding("h-e", "bob", "admin-1", "DEMO", "7", 4, false),
 	}
 	for _, h := range seed {
-		if err := s.InsertHolding(ctx, h); err != nil {
+		if _, err := s.InsertHolding(ctx, h); err != nil {
 			t.Fatalf("seed holding %s failed: %v", h.ContractID, err)
 		}
 	}
