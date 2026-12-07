@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -13,6 +14,11 @@ import (
 
 	"github.com/chainsafe/canton-middleware/pkg/relayer"
 )
+
+// errTransferNotRecorded marks a failure to record an event as a transfer. The
+// event is in neither the store nor the persisted offset, so the processor must
+// stop and replay it rather than move past it.
+var errTransferNotRecorded = errors.New("transfer not recorded")
 
 // OffsetUpdateFunc is called after successfully processing an event to persist the offset.
 type OffsetUpdateFunc func(ctx context.Context, chainID string, offset string) error
@@ -35,6 +41,8 @@ type Source interface {
 // Destination defines the interface for submitting transfers to a chain.
 // SubmitTransfer returns (destTxHash, skipped, err). skipped=true means the transfer
 // was already processed on the destination chain (idempotent, treat as success).
+// With a non-nil err, a non-empty destTxHash names a transaction that was submitted
+// but not confirmed, which may still be mined.
 //
 //go:generate mockery --name Destination --output mocks --outpkg mocks --filename mock_destination.go --with-expecter
 type Destination interface {
@@ -96,6 +104,10 @@ func (p *Processor) Start(ctx context.Context, startOffset string) error {
 		zap.String("destination", p.destination.GetChainID()),
 		zap.String("offset", startOffset))
 
+	// Stop the source when the processor returns early, so its goroutine exits.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	eventCh, errCh := p.source.StreamEvents(ctx, startOffset)
 
 	for {
@@ -116,6 +128,9 @@ func (p *Processor) Start(ctx context.Context, startOffset string) error {
 					zap.String("event_id", event.ID),
 					zap.Error(err))
 				p.metrics.IncErrorsTotal(p.metricsName, ErrorCategoryProcessing)
+				if errors.Is(err, errTransferNotRecorded) {
+					return err
+				}
 			}
 		case err := <-errCh:
 			if err != nil {
@@ -153,7 +168,7 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 	inserted, err := p.store.CreateTransfer(ctx, transfer)
 	if err != nil {
 		p.metrics.IncEventProcessingErrors(p.source.GetChainID(), StageCreateTransfer)
-		return fmt.Errorf("failed to create transfer: %w", err)
+		return fmt.Errorf("%w: %w", errTransferNotRecorded, err)
 	}
 	if !inserted {
 		p.logger.Debug("Event already processed", zap.String("event_id", event.ID))
@@ -171,11 +186,8 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 		p.logger.Error("Failed to submit transfer", zap.String("id", event.ID), zap.Error(submitErr))
 		p.metrics.IncTransactionsSent(p.destination.GetChainID(), TxStatusFailed)
 		p.metrics.IncEventProcessingErrors(p.source.GetChainID(), StageSubmit)
-		errMsg := submitErr.Error()
 		// Keep failed submissions pending so reconciliation can retry them.
-		if updateErr := p.store.UpdateTransferStatus(ctx, event.ID, relayer.TransferStatusPending, nil, &errMsg); updateErr != nil {
-			p.logger.Warn("Failed to keep transfer pending after submission error", zap.String("id", event.ID), zap.Error(updateErr))
-		}
+		keepPending(ctx, p.store, p.logger, event.ID, destTxHash, submitErr)
 		return fmt.Errorf("submission failed: %w", submitErr)
 	}
 
@@ -216,6 +228,26 @@ func (p *Processor) processEvent(ctx context.Context, event *relayer.Event) erro
 		zap.String("dest_tx_hash", destTxHash))
 
 	return nil
+}
+
+// statusWriteTimeout bounds the status write keepPending makes during shutdown.
+const statusWriteTimeout = 5 * time.Second
+
+// keepPending records why a transfer is still pending, together with the hash of
+// a transaction that was submitted but not confirmed, if any, so that a retry
+// does not send it again. The write is made even during shutdown.
+func keepPending(ctx context.Context, store BridgeStore, logger *zap.Logger, id, unconfirmedTxHash string, cause error) {
+	var txHash *string
+	if unconfirmedTxHash != "" {
+		txHash = &unconfirmedTxHash
+	}
+	errMsg := cause.Error()
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusWriteTimeout)
+	defer cancel()
+	if err := store.UpdateTransferStatus(writeCtx, id, relayer.TransferStatusPending, txHash, &errMsg); err != nil {
+		logger.Warn("Failed to keep transfer pending", zap.String("id", id), zap.Error(err))
+	}
 }
 
 // persistOffset saves the current processing position to avoid replaying events on restart.

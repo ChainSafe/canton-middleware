@@ -20,7 +20,22 @@ type CreatePendingDepositRequest struct {
 	Fingerprint string
 	Amount      string
 	EvmTxHash   string
+	// CommandID, when set, is the Ledger API command ID. A deterministic ID per
+	// deposit lets the ledger reject a second creation (ErrDuplicateCommand).
+	CommandID string
 }
+
+// DepositState is the ledger state of one EVM deposit.
+type DepositState struct {
+	// Minted is true once a DepositReceipt exists, created atomically with the mint.
+	Minted bool
+	// Pending is the active PendingDeposit awaiting its mint, if any.
+	Pending *PendingDeposit
+}
+
+// ErrDuplicateCommand reports that the ledger rejected a command whose ID was
+// already used within its deduplication period.
+var ErrDuplicateCommand = errors.New("duplicate command")
 
 func (c CreatePendingDepositRequest) validate() error {
 	if c.Fingerprint == "" {
