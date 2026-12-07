@@ -26,6 +26,74 @@ func (_m *EthereumBridgeClient) EXPECT() *EthereumBridgeClient_Expecter {
 	return &EthereumBridgeClient_Expecter{mock: &_m.Mock}
 }
 
+// FindWithdrawalTxHash provides a mock function with given fields: ctx, token, recipient, cantonTxHash
+func (_m *EthereumBridgeClient) FindWithdrawalTxHash(ctx context.Context, token common.Address, recipient common.Address, cantonTxHash [32]byte) (common.Hash, bool, error) {
+	ret := _m.Called(ctx, token, recipient, cantonTxHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindWithdrawalTxHash")
+	}
+
+	var r0 common.Hash
+	var r1 bool
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, common.Address, common.Address, [32]byte) (common.Hash, bool, error)); ok {
+		return rf(ctx, token, recipient, cantonTxHash)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, common.Address, common.Address, [32]byte) common.Hash); ok {
+		r0 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(common.Hash)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, common.Address, common.Address, [32]byte) bool); ok {
+		r1 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, common.Address, common.Address, [32]byte) error); ok {
+		r2 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// EthereumBridgeClient_FindWithdrawalTxHash_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindWithdrawalTxHash'
+type EthereumBridgeClient_FindWithdrawalTxHash_Call struct {
+	*mock.Call
+}
+
+// FindWithdrawalTxHash is a helper method to define mock.On call
+//   - ctx context.Context
+//   - token common.Address
+//   - recipient common.Address
+//   - cantonTxHash [32]byte
+func (_e *EthereumBridgeClient_Expecter) FindWithdrawalTxHash(ctx interface{}, token interface{}, recipient interface{}, cantonTxHash interface{}) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	return &EthereumBridgeClient_FindWithdrawalTxHash_Call{Call: _e.mock.On("FindWithdrawalTxHash", ctx, token, recipient, cantonTxHash)}
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) Run(run func(ctx context.Context, token common.Address, recipient common.Address, cantonTxHash [32]byte)) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(common.Address), args[2].(common.Address), args[3].([32]byte))
+	})
+	return _c
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) Return(txHash common.Hash, found bool, err error) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Return(txHash, found, err)
+	return _c
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) RunAndReturn(run func(context.Context, common.Address, common.Address, [32]byte) (common.Hash, bool, error)) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetLastScannedBlock provides a mock function with no fields
 func (_m *EthereumBridgeClient) GetLastScannedBlock() uint64 {
 	ret := _m.Called()
@@ -123,6 +191,120 @@ func (_c *EthereumBridgeClient_GetLatestBlockNumber_Call) Return(_a0 uint64, _a1
 }
 
 func (_c *EthereumBridgeClient_GetLatestBlockNumber_Call) RunAndReturn(run func(context.Context) (uint64, error)) *EthereumBridgeClient_GetLatestBlockNumber_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// IsTransactionPending provides a mock function with given fields: ctx, txHash
+func (_m *EthereumBridgeClient) IsTransactionPending(ctx context.Context, txHash common.Hash) (bool, error) {
+	ret := _m.Called(ctx, txHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IsTransactionPending")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, common.Hash) (bool, error)); ok {
+		return rf(ctx, txHash)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, common.Hash) bool); ok {
+		r0 = rf(ctx, txHash)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, common.Hash) error); ok {
+		r1 = rf(ctx, txHash)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// EthereumBridgeClient_IsTransactionPending_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsTransactionPending'
+type EthereumBridgeClient_IsTransactionPending_Call struct {
+	*mock.Call
+}
+
+// IsTransactionPending is a helper method to define mock.On call
+//   - ctx context.Context
+//   - txHash common.Hash
+func (_e *EthereumBridgeClient_Expecter) IsTransactionPending(ctx interface{}, txHash interface{}) *EthereumBridgeClient_IsTransactionPending_Call {
+	return &EthereumBridgeClient_IsTransactionPending_Call{Call: _e.mock.On("IsTransactionPending", ctx, txHash)}
+}
+
+func (_c *EthereumBridgeClient_IsTransactionPending_Call) Run(run func(ctx context.Context, txHash common.Hash)) *EthereumBridgeClient_IsTransactionPending_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(common.Hash))
+	})
+	return _c
+}
+
+func (_c *EthereumBridgeClient_IsTransactionPending_Call) Return(_a0 bool, _a1 error) *EthereumBridgeClient_IsTransactionPending_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *EthereumBridgeClient_IsTransactionPending_Call) RunAndReturn(run func(context.Context, common.Hash) (bool, error)) *EthereumBridgeClient_IsTransactionPending_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// IsTransactionSuccessful provides a mock function with given fields: ctx, txHash
+func (_m *EthereumBridgeClient) IsTransactionSuccessful(ctx context.Context, txHash common.Hash) (bool, error) {
+	ret := _m.Called(ctx, txHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IsTransactionSuccessful")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, common.Hash) (bool, error)); ok {
+		return rf(ctx, txHash)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, common.Hash) bool); ok {
+		r0 = rf(ctx, txHash)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, common.Hash) error); ok {
+		r1 = rf(ctx, txHash)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// EthereumBridgeClient_IsTransactionSuccessful_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsTransactionSuccessful'
+type EthereumBridgeClient_IsTransactionSuccessful_Call struct {
+	*mock.Call
+}
+
+// IsTransactionSuccessful is a helper method to define mock.On call
+//   - ctx context.Context
+//   - txHash common.Hash
+func (_e *EthereumBridgeClient_Expecter) IsTransactionSuccessful(ctx interface{}, txHash interface{}) *EthereumBridgeClient_IsTransactionSuccessful_Call {
+	return &EthereumBridgeClient_IsTransactionSuccessful_Call{Call: _e.mock.On("IsTransactionSuccessful", ctx, txHash)}
+}
+
+func (_c *EthereumBridgeClient_IsTransactionSuccessful_Call) Run(run func(ctx context.Context, txHash common.Hash)) *EthereumBridgeClient_IsTransactionSuccessful_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(common.Hash))
+	})
+	return _c
+}
+
+func (_c *EthereumBridgeClient_IsTransactionSuccessful_Call) Return(_a0 bool, _a1 error) *EthereumBridgeClient_IsTransactionSuccessful_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *EthereumBridgeClient_IsTransactionSuccessful_Call) RunAndReturn(run func(context.Context, common.Hash) (bool, error)) *EthereumBridgeClient_IsTransactionSuccessful_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -34,10 +34,17 @@ func NewCantonSource(client canton.Bridge, tokenContract, chainID string, metric
 // GetChainID returns the chain identifier.
 func (s *cantonSource) GetChainID() string { return s.chainID }
 
-// ExtractOffset extracts the Canton ledger offset from a processed event.
+// ExtractOffset returns the offset to resume from after event: the one just
+// before the event's transaction. The stream starts after the persisted offset,
+// so a restart replays that whole transaction and no sibling withdrawal in it
+// is skipped; replayed events are dropped as duplicates by CreateTransfer.
 // Canton event IDs have the format "offset-nodeId" (e.g. "12345-0").
 func (*cantonSource) ExtractOffset(event *relayer.Event) string {
-	return cantonOffsetFromEventID(event.ID)
+	offset, err := strconv.ParseInt(cantonOffsetFromEventID(event.ID), 10, 64)
+	if err != nil || offset <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(offset-1, 10)
 }
 
 // StreamEvents streams Canton withdrawal events starting from offset.
@@ -63,7 +70,7 @@ func (s *cantonSource) StreamEvents(ctx context.Context, offset string) (<-chan 
 					return
 				}
 				s.metrics.IncEventsDetected(relayer.ChainCanton, EventTypeWithdrawal)
-				outCh <- &relayer.Event{
+				event := &relayer.Event{
 					ID:               withdrawal.EventID,
 					TransactionID:    withdrawal.TransactionID,
 					SourceChain:      relayer.ChainCanton,
@@ -74,6 +81,13 @@ func (s *cantonSource) StreamEvents(ctx context.Context, offset string) (<-chan 
 					Amount:           withdrawal.Amount,
 					Sender:           withdrawal.UserParty,
 					Recipient:        withdrawal.EvmDestination,
+				}
+				// The processor may stop reading (for example on an unrecorded
+				// transfer); exit on cancellation instead of blocking the send.
+				select {
+				case outCh <- event:
+				case <-ctx.Done():
+					return
 				}
 			case <-ctx.Done():
 				return
@@ -99,13 +113,19 @@ func NewEthereumSource(client EthereumBridgeClient, chainID string, metrics *Met
 // GetChainID returns the chain identifier.
 func (s *ethereumSource) GetChainID() string { return s.chainID }
 
-// ExtractOffset returns the block number as a string offset.
+// ExtractOffset returns the last fully processed block. A checkpoint marks the
+// end of a scanned range, so its block is complete. A deposit's block may hold
+// further deposits not yet processed, so it returns the block before; scanning
+// resumes after the persisted block and replays the deposit's block on restart.
 // Returns "" when the event has no block number.
 func (*ethereumSource) ExtractOffset(event *relayer.Event) string {
-	if event.SourceBlockNumber <= 0 {
+	if event.SourceBlockNumber == 0 {
 		return ""
 	}
-	return strconv.FormatUint(event.SourceBlockNumber, 10)
+	if event.Checkpoint {
+		return strconv.FormatUint(event.SourceBlockNumber, 10)
+	}
+	return strconv.FormatUint(event.SourceBlockNumber-1, 10)
 }
 
 // StreamEvents streams Ethereum deposit events starting from the block encoded in offset.

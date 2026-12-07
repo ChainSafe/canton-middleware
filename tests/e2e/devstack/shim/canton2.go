@@ -36,8 +36,8 @@ var _ stack.Canton = (*Canton2Shim)(nil)
 // separate gRPC port (5021) with its own OAuth audience.
 //
 // Bridge-specific methods (GetFingerprintMapping, InitiateWithdrawal,
-// ProcessWithdrawal) return errP2NotSupported; all other Canton interface
-// methods are fully implemented.
+// ProcessWithdrawal, IsWithdrawalPending) return errP2NotSupported; all other
+// Canton interface methods are fully implemented.
 type Canton2Shim struct {
 	grpcEndpoint string
 	httpEndpoint string
@@ -287,4 +287,9 @@ func (*Canton2Shim) InitiateWithdrawal(_ context.Context, _, _, _, _ string) (st
 // ProcessWithdrawal is not supported on Participant 2.
 func (*Canton2Shim) ProcessWithdrawal(_ context.Context, _ string) (string, error) {
 	return "", errP2NotSupported
+}
+
+// IsWithdrawalPending is not supported on Participant 2.
+func (*Canton2Shim) IsWithdrawalPending(_ context.Context, _ string) (bool, error) {
+	return false, errP2NotSupported
 }

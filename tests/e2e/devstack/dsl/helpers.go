@@ -31,6 +31,7 @@ const (
 	relayerTransferTimeout = 120 * time.Second
 	indexerEventTimeout    = 60 * time.Second
 	ethBalanceTimeout      = 120 * time.Second
+	withdrawalDoneTimeout  = 60 * time.Second
 	eventPageSize          = 50
 	// apiTxReceiptTimeout bounds the wait for an async sendRawTransaction
 	// to reach a terminal state. Canton commits typically land in 5-15s; the
@@ -243,6 +244,34 @@ func (d *DSL) WaitForRelayerTransfer(ctx context.Context, t *testing.T, sourceTx
 		}
 	}
 	t.Fatalf("timeout waiting for relayer transfer: sourceTxHash=%s lastStatus=%s", sourceTxHash, lastStatus)
+}
+
+// WaitForWithdrawalCompleted polls until the WithdrawalEvent is no longer
+// Pending on Canton, i.e. the relayer has completed it after the release, or
+// the 60s timeout is reached.
+func (d *DSL) WaitForWithdrawalCompleted(ctx context.Context, t *testing.T, withdrawalEventCID string) {
+	t.Helper()
+	if d.canton == nil {
+		t.Fatal("WaitForWithdrawalCompleted not available: Canton shim not initialized (use NewFullStack)")
+		return
+	}
+	deadline := time.Now().Add(withdrawalDoneTimeout)
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	var lastErr error
+	for time.Now().Before(deadline) {
+		pending, err := d.canton.IsWithdrawalPending(ctx, withdrawalEventCID)
+		if err == nil && !pending {
+			return
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			t.Fatal("context canceled waiting for withdrawal completion")
+		case <-ticker.C:
+		}
+	}
+	t.Fatalf("timeout waiting for withdrawal to complete on Canton: contract=%s lastErr=%v", withdrawalEventCID, lastErr)
 }
 
 // WaitForIndexerEvent polls until the indexer has an event with the given

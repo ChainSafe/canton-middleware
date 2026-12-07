@@ -125,6 +125,21 @@ func TestPGStore_TransferLifecycle(t *testing.T) {
 		t.Fatalf("expected completed_at to be set")
 	}
 
+	// A completed transfer is final: a late write must not downgrade it or drop its hash.
+	lateErr := "late failure"
+	err = store.UpdateTransferStatus(ctx, transferCompleted.ID, relayer.TransferStatusPending, nil, &lateErr)
+	if err == nil || !strings.Contains(err.Error(), "already completed") {
+		t.Fatalf("UpdateTransferStatus(on completed) expected already completed error, got: %v", err)
+	}
+	completed, err = store.GetTransfer(ctx, transferCompleted.ID)
+	if err != nil {
+		t.Fatalf("GetTransfer(after late write) failed: %v", err)
+	}
+	if completed.Status != relayer.TransferStatusCompleted ||
+		completed.DestinationTxHash == nil || *completed.DestinationTxHash != destTxHash {
+		t.Fatalf("completed transfer was modified by a late write: %+v", completed)
+	}
+
 	transferFailed := &relayer.Transfer{
 		ID:                "lifecycle-failed",
 		Direction:         relayer.DirectionCantonToEthereum,
