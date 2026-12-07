@@ -67,7 +67,7 @@ A **standard Ethereum JSON-RPC interface** that exposes Canton holdings with ERC
 | Query balance | `eth_call` → `balanceOf(address)` | Returns CIP-56 holding balance |
 | Transfer tokens | `eth_sendRawTransaction` → `transfer(to, amount)` | Executes CIP-56 transfer |
 | Token metadata | `eth_call` → `name()`, `symbol()`, `decimals()` | Returns token info |
-| Total supply | `eth_call` → `totalSupply()` | Aggregated from holdings |
+| Total supply | `eth_call` → `totalSupply()` | Aggregated from holdings; the issuer's published figure for a token issued elsewhere |
 | User registration | `POST /register` | Links EVM address to Canton party |
 
 ### Token Addresses

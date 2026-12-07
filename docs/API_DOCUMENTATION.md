@@ -434,11 +434,20 @@ zero rather than an error.
 (`pkg/token/erc20.go`), and the write path decodes only `transfer`, so no allowance can ever exist. Zero
 is the true answer, not a stub.
 
-**`totalSupply` reads zero for instruments issued on another participant.** It is computed by summing the
-`Holding` contracts visible to this deployment's issuer party (`pkg/cantonsdk/token/client.go`). For a
-token this deployment issues, that sum is complete. For one issued elsewhere, such as USDCx, the issuer
-party is a stakeholder on nothing, so the sum is zero. That is Canton's privacy model doing its job.
-Please do not file it as a bug.
+**`totalSupply` for an instrument issued on another participant is the issuer's published figure.** For
+a token this deployment issues, supply is computed from the ledger and is complete. For one issued
+elsewhere, such as USDCx, the participant sees only its own users' holdings, so it cannot compute supply;
+that is Canton's privacy model doing its job. With `token_provider.mode: indexer`, the API server
+instead relays the figure the instrument admin publishes through its registry's token-standard metadata
+API (`canton.token.external_tokens`), scaled to the token's configured decimals. The figure is cached for
+an hour, so it can trail the registry's own `totalSupplyAsOf` by that long. After that it is read again,
+which holds a call for at most three seconds, and if that read fails the last figure read keeps being
+served. In `canton` mode such a token still reads zero.
+
+**`totalSupply` returns a JSON-RPC error (`-32000`), not zero, when the supply cannot be read.** That is
+the case for any token while its source is failing, and for a token issued elsewhere until its registry
+has answered once, if the registry publishes no supply, or if no registry is configured for its admin.
+A token this deployment issues that has never been minted reads zero.
 
 ### 5.4 Authentication
 
@@ -457,8 +466,11 @@ Wiring a generic Ethereum library against this endpoint will work for balances a
 elsewhere. Absent entirely: `eth_accounts`, `eth_sendTransaction`, `eth_sign` and `personal_*`; filters
 and subscriptions (`eth_newFilter`, `eth_subscribe`); `eth_feeHistory`, `eth_getStorageAt`,
 `eth_getBlockReceipts`, index-based block lookups and uncles. Rejected at submission: contract deploys,
-any transaction with a non-zero `value`, any calldata that is not `transfer(address,uint256)`, and any
-contract address not in the configured token set.
+any transaction with a non-zero `value`, any calldata that is not `transfer(address,uint256)`, any
+contract address not in the configured token set, a zero amount, and any amount with more than 10 decimal
+places. A CIP-56 transfer must move a positive amount, although ERC-20 allows zero. Canton's `Decimal` holds
+10 decimal places, so for an 18-decimal token such as DEMO or PROMPT the amount in base units must be a
+multiple of 10^8. These amounts are rejected with `-32602` before a transaction hash is issued.
 
 ---
 
@@ -508,9 +520,9 @@ entry: a 403 for a bad signature destroys the prepared transfer exactly as a suc
   accept and withdraw take.
 - **`allowance` is a constant zero** (`pkg/token/erc20.go`). Canton holdings have no allowance, and
   `approve` returns an error. Never gate a transfer on an approval check.
-- **`totalSupply` is zero for instruments issued on another participant.** The participant is not a
-  stakeholder on that issuance, so there is no figure to return. It is correct for instruments this
-  deployment issues.
+- **`totalSupply` for instruments issued on another participant is not computed here.** The participant
+  is not a stakeholder on that issuance, so it relays the figure the issuer's registry publishes
+  (section 5.3). It is computed from the ledger for instruments this deployment issues.
 
 ### 6.4 Caps
 
@@ -531,3 +543,51 @@ matter most, the second separating clients that signed too slowly from clients s
 ownership: the API server answers registration, authentication and prepare/execute itself; transfer lists
 come from the indexer, whose failures other than a 404 arrive uncategorised and so reach you as a 500
 rather than a 502; balance and supply reads go to Canton unless `token_provider.mode` is `indexer`.
+
+## 7. Bridging PROMPT between Ethereum and Canton
+
+The relayer moves PROMPT between an Ethereum chain and Canton. Nothing in this API sends a bridge
+transaction for you: deposits are an ordinary contract call from the user's wallet, and withdrawals are an
+operator action. The full sequence is in `docs/ARCHITECTURE.md` (Flows 2 and 2b).
+
+### 7.1 Deposit: Ethereum to Canton
+
+The recipient must be a user registered with an EVM address (section 3). The bridge identifies them by
+the `fingerprint` returned at that registration: `keccak256` of their EVM address, a 32-byte value written
+as `0x` and 64 hex digits. A Canton-native registration, which links an existing Canton party, returns
+that party's namespace fingerprint instead: 34 bytes (`1220…`), which doesn't fit the contract's
+`bytes32`. Users registered that way can't receive bridge deposits.
+
+1. Approve the bridge contract to spend the amount on the PROMPT token (`approve(bridge, amount)`).
+2. Call `depositToCanton(token, amount, cantonRecipient)` on the bridge contract, with the PROMPT token
+   address, the amount in the token's base units, and the fingerprint as `cantonRecipient`.
+
+The relayer sees the `DepositToCanton` event and mints the amount to the user's party on Canton. The
+balance then appears in `balanceOf` on `/eth` and in the REST balance endpoints. A deposit below the
+contract's `minTransferAmount`, above its `maxTransferAmount`, or made while the bridge is paused reverts
+on Ethereum and never reaches the relayer.
+
+Canton holds 10 decimal places and PROMPT has 18, so deposit an amount with at most 10 decimals: a
+multiple of 10^8 base units.
+
+> **Check the fingerprint before depositing.** The contract rejects only a zero `cantonRecipient`. Tokens
+> deposited to a fingerprint that isn't registered, or is mistyped, are locked in the bridge. The relayer
+> can't resolve such a fingerprint to a party, so it can't mint, and the transfer fails once its retries
+> run out. Only the bridge owner can recover the tokens: pause the bridge, then call `emergencyWithdraw`,
+> which sends them to the owner, who returns them to the depositor by hand.
+
+### 7.2 Withdrawal: Canton to Ethereum
+
+Withdrawals are started by the bridge operator. Burning a `CIP56Holding` needs the issuer, who is its only
+signatory, so there is no user-facing withdrawal endpoint. The operator burns the holding on Canton, and
+the relayer then releases the tokens from the bridge contract to the EVM destination and marks the
+`WithdrawalEvent` completed on Canton.
+
+### 7.3 Status
+
+The relayer serves read-only status on its own port, documented in `docs/openapi/relayer.yaml`:
+`GET /api/v1/transfers` lists recent transfers in both directions, `GET /api/v1/transfers/{id}` returns one,
+and `GET /api/v1/status` summarises the relayer. A transfer is `pending` while the relayer is applying
+it or retrying, `completed` once it has been applied on the destination chain, and `failed` once retries
+are exhausted. A `failed` transfer is not retried; an operator requeues it (`docs/ARCHITECTURE.md`,
+Reconciliation). This port is internal; restrict network access to it.

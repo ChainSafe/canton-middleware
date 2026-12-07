@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	apperr "github.com/chainsafe/canton-middleware/pkg/app/errors"
 	canton "github.com/chainsafe/canton-middleware/pkg/cantonsdk/token"
@@ -46,6 +49,19 @@ type Service struct {
 	provider     Provider
 	userStore    UserStore
 	cantonClient canton.Token
+	logger       *zap.Logger
+}
+
+// Option configures a Service.
+type Option func(*Service)
+
+// WithLogger sets the logger. Without it the Service does not log.
+func WithLogger(logger *zap.Logger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
 }
 
 // NewTokenService creates a Service.
@@ -54,13 +70,19 @@ func NewTokenService(
 	provider Provider,
 	userStore UserStore,
 	cantonClient canton.Token,
+	opts ...Option,
 ) *Service {
-	return &Service{
+	s := &Service{
 		cfg:          cfg,
 		provider:     provider,
 		userStore:    userStore,
 		cantonClient: cantonClient,
+		logger:       zap.NewNop(),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // GetSupportedTokens returns a cursor-paginated list of supported tokens sorted by address.
@@ -156,10 +178,26 @@ func (s *Service) transfer(ctx context.Context, idempotencyKey string, contract,
 		if errors.Is(err, canton.ErrInsufficientBalance) {
 			return "", apperr.BadRequestError(err, "insufficient balance")
 		}
+		// Canton can't translate the command (e.g. an amount finer than Numeric 10),
+		// so resending it fails the same way. A client error stops the retries.
+		if isPreprocessingFailure(err) {
+			return "", apperr.BadRequestError(fmt.Errorf("canton rejected transfer: %w", err), "canton rejected transfer")
+		}
 		return "", apperr.DependencyError(fmt.Errorf("canton transfer failed: %w", err), "canton transfer failed")
 	}
 
 	return updateID, nil
+}
+
+// cantonPreprocessingFailed is Canton's error ID for a command whose arguments
+// can't be translated into Daml values.
+const cantonPreprocessingFailed = "COMMAND_PREPROCESSING_FAILED"
+
+// isPreprocessingFailure reports whether err is Canton rejecting the command's
+// arguments, which no retry can fix.
+func isPreprocessingFailure(err error) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.InvalidArgument && strings.Contains(st.Message(), cantonPreprocessingFailed)
 }
 
 // getBalance returns the token balance for an EVM address.

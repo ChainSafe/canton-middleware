@@ -64,6 +64,7 @@ services:
   # ===========================================================================
   canton:
     image: chainsafe/canton:3.4.8
+    build: ./deployments/canton
     container_name: canton
     ports:
       - "5001:5001"   # Sequencer Public API

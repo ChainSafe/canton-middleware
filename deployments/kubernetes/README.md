@@ -64,16 +64,16 @@ context is the repository root:
 
 <!-- x-release-please-start-version -->
 ```sh
-git checkout v0.11.0
+git checkout v0.12.0
 REGISTRY=registry.example.com/canton-middleware
 # VERSION is what the API server reports in web3_clientVersion.
-docker build -f cmd/api-server/Dockerfile --build-arg VERSION="v0.11.0-$(git rev-parse HEAD)" \
-  -t "$REGISTRY/api-server:v0.11.0" .
-docker build -f cmd/indexer/Dockerfile -t "$REGISTRY/indexer:v0.11.0" .
-docker build -f cmd/relayer/Dockerfile -t "$REGISTRY/relayer:v0.11.0" .
-docker push "$REGISTRY/api-server:v0.11.0"
-docker push "$REGISTRY/indexer:v0.11.0"
-docker push "$REGISTRY/relayer:v0.11.0"
+docker build -f cmd/api-server/Dockerfile --build-arg VERSION="v0.12.0-$(git rev-parse HEAD)" \
+  -t "$REGISTRY/api-server:v0.12.0" .
+docker build -f cmd/indexer/Dockerfile -t "$REGISTRY/indexer:v0.12.0" .
+docker build -f cmd/relayer/Dockerfile -t "$REGISTRY/relayer:v0.12.0" .
+docker push "$REGISTRY/api-server:v0.12.0"
+docker push "$REGISTRY/indexer:v0.12.0"
+docker push "$REGISTRY/relayer:v0.12.0"
 ```
 
 Add `--platform linux/amd64` when building on an ARM machine for an amd64 cluster. Then replace the `images`
@@ -83,13 +83,13 @@ block in `kustomization.yaml`:
 images:
   - name: ghcr.io/chainsafe/canton-erc20-api
     newName: registry.example.com/canton-middleware/api-server
-    newTag: v0.11.0
+    newTag: v0.12.0
   - name: ghcr.io/chainsafe/canton-indexer
     newName: registry.example.com/canton-middleware/indexer
-    newTag: v0.11.0
+    newTag: v0.12.0
   - name: ghcr.io/chainsafe/canton-middleware
     newName: registry.example.com/canton-middleware/relayer
-    newTag: v0.11.0
+    newTag: v0.12.0
 ```
 <!-- x-release-please-end -->
 
@@ -162,6 +162,26 @@ pin an exact build rather than a tag, add `digest: sha256:…` to each entry.
   `kubectl apply -k`. Each service applies any new migrations when it starts.
 - **Config changes:** ConfigMap names carry a hash of their content, so editing a config file and applying
   again rolls the Deployment that mounts it.
+
+## Check the indexer against the ledger
+
+The indexer image includes `indexer-reconcile`. It sums the active holdings on the participant per party and
+instrument, then compares them with the indexer's balances and, for CIP-56 tokens, its total supply. It reads
+the indexer's own config, so it uses the same participant and credentials, and nothing leaves the pod:
+
+```bash
+kubectl -n canton-middleware exec deploy/canton-indexer -- /app/indexer-reconcile -config /app/config.yaml
+```
+
+- **Exit codes.** 0 means everything matches, 1 means a mismatch, 2 means an error.
+- **Retries.** The indexer follows the ledger asynchronously, so a difference is retried (`-attempts`,
+  `-interval`) before it's reported.
+- **Output.** Party ids are shortened, in the text and the `-json` output, unless you pass `-full-ids`. Publish
+  only the shortened output; `-full-ids` is for the operator.
+- **Skipped holdings.** A holding with no owner or instrument, such as a CIP-56 holding from before 2.0, isn't
+  compared. The report counts them (`skipped_holdings` in JSON).
+- **USDCx-style registry instruments.** Balances are checked against unlocked holdings. Total supply isn't
+  tracked by the indexer, so it's shown but not compared.
 
 ## Notes
 

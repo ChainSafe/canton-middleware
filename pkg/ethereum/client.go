@@ -5,18 +5,51 @@ package ethereum
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/chainsafe/canton-middleware/pkg/ethereum/contracts"
+	geth "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"go.uber.org/zap"
 )
+
+// WithdrawalReceiptTimeout bounds how long WithdrawFromCanton waits for the release to be mined.
+const WithdrawalReceiptTimeout = 5 * time.Minute
+
+// PendingReleaseError reports a release that was broadcast but not mined while
+// WithdrawFromCanton waited. It may still be mined, so it must not be resent
+// while IsTransactionPending reports it pending.
+type PendingReleaseError struct {
+	TxHash common.Hash
+	Err    error
+}
+
+func (e *PendingReleaseError) Error() string {
+	return fmt.Sprintf("release %s not mined yet: %v", e.TxHash.Hex(), e.Err)
+}
+
+func (e *PendingReleaseError) Unwrap() error { return e.Err }
+
+// ErrReleaseWouldRevert reports that the bridge contract would reject a release,
+// so it was not sent.
+var ErrReleaseWouldRevert = errors.New("release would revert")
+
+// ErrBridgePaused reports that a release was not sent because the bridge
+// contract is paused.
+var ErrBridgePaused = errors.New("bridge paused")
+
+// executionRevertedCode is the JSON-RPC error code nodes return for a revert.
+const executionRevertedCode = 3
 
 // Client represents an Ethereum client
 type Client struct {
@@ -380,6 +413,10 @@ func (c *Client) WithdrawFromCanton(
 		zap.String("amount", amount.String()),
 		zap.Uint64("nonce", nonce.Uint64()))
 
+	if err := c.simulateWithdrawal(ctx, token, recipient, amount, nonce, cantonTxHash); err != nil {
+		return common.Hash{}, err
+	}
+
 	auth, err := c.GetTransactor(ctx)
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("failed to create transactor: %w", err)
@@ -396,7 +433,193 @@ func (c *Client) WithdrawFromCanton(
 		zap.String("tx_hash", tx.Hash().Hex()),
 		zap.Uint64("nonce", nonce.Uint64()))
 
+	start = time.Now()
+	err = waitForSuccess(ctx, c.client, tx, WithdrawalReceiptTimeout)
+	c.observeRPC("wait_withdrawal_receipt", start, err)
+	if err != nil {
+		var pending *PendingReleaseError
+		if errors.As(err, &pending) {
+			return tx.Hash(), err
+		}
+		return common.Hash{}, err
+	}
+
 	return tx.Hash(), nil
+}
+
+// withdrawalSearchBlocks bounds how far back FindWithdrawalTxHash looks for a release.
+const withdrawalSearchBlocks = 10_000
+
+// FindWithdrawalTxHash returns the hash of the transaction that released the
+// withdrawal keyed by cantonTxHash to recipient, searching the most recent
+// withdrawalSearchBlocks blocks newest first. found is false if there is none.
+func (c *Client) FindWithdrawalTxHash(
+	ctx context.Context,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (txHash common.Hash, found bool, err error) {
+	head, err := c.GetLatestBlockNumber(ctx)
+	if err != nil {
+		return common.Hash{}, false, err
+	}
+	return c.findWithdrawalFrom(ctx, head, token, recipient, cantonTxHash)
+}
+
+// findWithdrawalFrom searches backward from head for the release, as FindWithdrawalTxHash.
+func (c *Client) findWithdrawalFrom(
+	ctx context.Context,
+	head uint64,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (txHash common.Hash, found bool, err error) {
+	chunks := chunkRange(searchFloor(head, c.config.StartBlock, withdrawalSearchBlocks), head, c.config.MaxBlockRange)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		txHash, found, err = c.findWithdrawalInRange(ctx, chunks[i], token, recipient, cantonTxHash)
+		if err != nil || found {
+			return txHash, found, err
+		}
+	}
+	return common.Hash{}, false, nil
+}
+
+// searchFloor returns the lowest block of a backward search from head covering
+// at most window blocks and never going below startBlock.
+func searchFloor(head uint64, startBlock int64, window uint64) uint64 {
+	var floor uint64
+	if startBlock > 0 {
+		floor = uint64(startBlock)
+	}
+	if head > window && head-window > floor {
+		floor = head - window
+	}
+	return floor
+}
+
+func (c *Client) findWithdrawalInRange(
+	ctx context.Context,
+	r blockRange,
+	token common.Address,
+	recipient common.Address,
+	cantonTxHash [32]byte,
+) (common.Hash, bool, error) {
+	start := time.Now()
+	iter, err := c.bridge.FilterWithdrawFromCanton(
+		&bind.FilterOpts{Start: r.start, End: &r.end, Context: ctx},
+		[]common.Address{token},
+		[]common.Address{recipient},
+	)
+	c.observeRPC("filter_withdrawal_events", start, err)
+	if err != nil {
+		return common.Hash{}, false, fmt.Errorf("filter withdrawal events in [%d, %d]: %w", r.start, r.end, err)
+	}
+	defer iter.Close()
+
+	for iter.Next() {
+		if iter.Event.CantonTxHash == cantonTxHash {
+			return iter.Event.Raw.TxHash, true, nil
+		}
+	}
+	return common.Hash{}, false, iter.Error()
+}
+
+// simulateWithdrawal dry-runs the release. The gas limit is fixed, so nothing
+// else estimates the call, and a release that reverts would be mined and paid for.
+func (c *Client) simulateWithdrawal(
+	ctx context.Context,
+	token common.Address,
+	recipient common.Address,
+	amount *big.Int,
+	nonce *big.Int,
+	cantonTxHash [32]byte,
+) error {
+	bridgeABI, err := contracts.CantonBridgeMetaData.GetAbi()
+	if err != nil {
+		return fmt.Errorf("load bridge ABI: %w", err)
+	}
+	data, err := bridgeABI.Pack("withdrawFromCanton", token, recipient, amount, nonce, cantonTxHash)
+	if err != nil {
+		return fmt.Errorf("encode withdrawal call: %w", err)
+	}
+
+	start := time.Now()
+	_, err = c.client.EstimateGas(ctx, geth.CallMsg{From: c.address, To: &c.bridgeAddress, Data: data})
+	c.observeRPC("simulate_withdrawal", start, err)
+	if isExecutionRevert(err) {
+		return c.revertError(ctx, err)
+	}
+	if err != nil {
+		return fmt.Errorf("simulate withdrawal: %w", err)
+	}
+	return nil
+}
+
+// revertError names why a simulated release reverted. A pause is temporary; any
+// other revert is not expected to pass on a retry.
+func (c *Client) revertError(ctx context.Context, cause error) error {
+	start := time.Now()
+	paused, err := c.bridge.Paused(&bind.CallOpts{Context: ctx})
+	c.observeRPC("bridge_paused", start, err)
+	if err == nil && paused {
+		return fmt.Errorf("%w: %w", ErrBridgePaused, cause)
+	}
+	return fmt.Errorf("%w: %w", ErrReleaseWouldRevert, cause)
+}
+
+// isExecutionRevert reports whether err is a contract revert, as opposed to a
+// transport or node failure.
+func isExecutionRevert(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr rpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.ErrorCode() == executionRevertedCode {
+		return true
+	}
+	return strings.Contains(err.Error(), "execution reverted")
+}
+
+// waitForSuccess waits up to timeout for tx to be mined and returns an error
+// unless its receipt reports success.
+func waitForSuccess(ctx context.Context, backend bind.DeployBackend, tx *types.Transaction, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	receipt, err := bind.WaitMined(waitCtx, backend, tx)
+	if err != nil {
+		return &PendingReleaseError{TxHash: tx.Hash(), Err: err}
+	}
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return fmt.Errorf("transaction %s reverted in block %s", tx.Hash().Hex(), receipt.BlockNumber)
+	}
+	return nil
+}
+
+// IsTransactionPending reports whether txHash is known to the node and not yet
+// mined. A transaction the node no longer knows (dropped) is not pending.
+func (c *Client) IsTransactionPending(ctx context.Context, txHash common.Hash) (bool, error) {
+	start := time.Now()
+	_, pending, err := c.client.TransactionByHash(ctx, txHash)
+	c.observeRPC("transaction_by_hash", start, err)
+	if errors.Is(err, geth.NotFound) {
+		return false, nil
+	}
+	return pending, err
+}
+
+// IsTransactionSuccessful reports whether txHash was mined and did not revert.
+func (c *Client) IsTransactionSuccessful(ctx context.Context, txHash common.Hash) (bool, error) {
+	start := time.Now()
+	receipt, err := c.client.TransactionReceipt(ctx, txHash)
+	c.observeRPC("transaction_receipt", start, err)
+	if errors.Is(err, geth.NotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return receipt.Status == types.ReceiptStatusSuccessful, nil
 }
 
 // IsWithdrawalProcessed checks if a Canton withdrawal has already been processed on EVM

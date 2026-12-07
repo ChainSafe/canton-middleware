@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 
+	"go.uber.org/zap"
+
 	apperrors "github.com/chainsafe/canton-middleware/pkg/app/errors"
+	cantontoken "github.com/chainsafe/canton-middleware/pkg/cantonsdk/token"
 	indexerclient "github.com/chainsafe/canton-middleware/pkg/indexer/client"
 )
 
@@ -24,23 +27,69 @@ type Indexer struct {
 	// Required because the indexer keys by (admin, id) but the Provider
 	// interface only receives the token symbol.
 	instruments map[string]string
+	// registries maps the admins of instruments issued elsewhere to their
+	// registry; it is empty unless WithRegistrySupply is used.
+	registries     map[string]cantontoken.ExternalTokenConfig
+	registrySupply *registrySupply
+	// issuerParty is the admin of the instruments this deployment issues, the
+	// only ones whose supply the indexer knows. Empty means it is not checked.
+	issuerParty string
+}
+
+// IndexerOption configures an Indexer.
+type IndexerOption func(*Indexer)
+
+// WithRegistrySupply reports the total supply of an instrument whose admin is in
+// registries as the figure that admin publishes through its registry. The
+// participant sees only its own parties' holdings of such an instrument, so the
+// indexer cannot know its supply.
+func WithRegistrySupply(
+	client *cantontoken.RegistryClient, registries map[string]cantontoken.ExternalTokenConfig, logger *zap.Logger,
+) IndexerOption {
+	return func(p *Indexer) {
+		p.registries = registries
+		p.registrySupply = newRegistrySupply(client, logger)
+	}
+}
+
+// WithIssuerParty makes the total supply of an instrument an error when its admin
+// is neither issuerParty nor one with a registry, instead of the indexer's
+// partial view of it.
+func WithIssuerParty(issuerParty string) IndexerOption {
+	return func(p *Indexer) { p.issuerParty = issuerParty }
 }
 
 // NewIndexer creates an Indexer-backed token provider.
 //
 // instruments maps each supported token symbol to its Canton instrument admin
 // party string, e.g. map[string]string{"DEMO": "admin::abc123@domain"}.
-func NewIndexer(client indexerclient.Client, instruments map[string]string) *Indexer {
-	return &Indexer{client: client, instruments: instruments}
+func NewIndexer(client indexerclient.Client, instruments map[string]string, opts ...IndexerOption) *Indexer {
+	p := &Indexer{client: client, instruments: instruments}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
-// GetTotalSupply returns total supply for tokenSymbol via the indexer client.
+// GetTotalSupply returns total supply for tokenSymbol: the figure its admin's
+// registry publishes when one is configured, the indexer's otherwise.
+// A not-found response from the indexer means the token has never been minted.
 func (p *Indexer) GetTotalSupply(ctx context.Context, tokenSymbol string) (string, error) {
 	admin, err := p.instrumentAdmin(tokenSymbol)
 	if err != nil {
 		return "0", err
 	}
-	return p.client.TotalSupply(ctx, admin, tokenSymbol)
+	if registry, ok := p.registries[admin]; ok {
+		return p.registrySupply.get(ctx, registry.RegistryURL, admin, tokenSymbol)
+	}
+	if p.issuerParty != "" && admin != p.issuerParty {
+		return "0", fmt.Errorf("%s is issued elsewhere and its admin has no registry configured", tokenSymbol)
+	}
+	supply, err := p.client.TotalSupply(ctx, admin, tokenSymbol)
+	if apperrors.Is(err, apperrors.CategoryResourceNotFound) {
+		return "0", nil
+	}
+	return supply, err
 }
 
 // GetBalance returns the token balance for the given Canton party ID.
