@@ -46,7 +46,7 @@ external path refuses a signature whose `SignedBy` does not equal the user's reg
 
 | Seam point | Varies by implementation | Fixed by Canton |
 |---|---|---|
-| Where the private key lives | Postgres ciphertext (custodial), Snap entropy in MetaMask, cloud KMS (PROPOSED) | The key type in the party's topology; secp256k1 for every party this middleware registers (2.4) |
+| Where the private key lives | Postgres ciphertext (custodial), Snap entropy in MetaMask, cloud KMS (PROPOSED) | The key type in the party's topology; secp256k1 for every party this middleware allocates (2.4) |
 | Who holds signing authority | Operator, end user, operator-provisioned HSM (PROPOSED) | The party's registered topology key |
 | How the signature is obtained | In-process `SignDER`, wallet JSON-RPC round trip, `kms:Sign` (PROPOSED) | The algorithm of that key; for secp256k1, DER, EC_DSA_SHA_256 over sha256(hash) |
 | Call shape | One server call, or a prepare and execute pair | `PreparedTransaction` returned opaque and replayed unmodified |
@@ -192,7 +192,8 @@ blobs, is tracked in [#390](https://github.com/ChainSafe/canton-middleware/issue
 ### 2.4 Deviations from the proposal
 
 The grant proposal ([#453](https://github.com/canton-foundation/canton-dev-fund/pull/453)) described Ed25519
-signing and a BIP-44 derivation path. The implementation differs in three deliberate ways.
+signing and a BIP-44 derivation path. The implementation differs in two ways, and one custody checklist item
+changes with them. The amendment to the proposal makes the same corrections.
 
 **secp256k1, not Ed25519.** Canton would have accepted Ed25519: the Ledger API's `SigningKeySpec` lists
 Curve25519, P-256, P-384 and secp256k1 (`pkg/cantonsdk/lapi/v2/crypto.pb.go`). This middleware uses secp256k1
@@ -204,7 +205,7 @@ can't be linked to the user's wallet accounts. Restoring the same secret recover
 same Canton party.
 
 **The custody checklist asks for the party's key type.** The proposal's "Ed25519 support" item becomes
-"supports the key type the party is registered with", which is secp256k1 today (7.3).
+"support for the party's signing key type" in the amendment, which is secp256k1 today (7.3).
 
 ---
 
@@ -695,7 +696,7 @@ key_mode=custodial". The mode does not select which flow is faster. It selects w
 ### 7.3 Institutional evaluation framework
 
 **The first filter is technical, and it eliminates most Ethereum-oriented providers.** The parties this
-middleware registers sign with `SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256` over `SIGNING_KEY_SPEC_EC_SECP256K1`,
+middleware allocates sign with `SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256` over `SIGNING_KEY_SPEC_EC_SECP256K1`,
 submitted as `SIGNATURE_FORMAT_DER` (2.4). The contract is `SignDER(message []byte) ([]byte, error)` in
 `pkg/cantonsdk/token/types.go`, and what it signs is sha256 of the hash returned by `PrepareSubmission`.
 Nothing in that path is an EVM transaction, so a provider that only signs Ethereum-style transactions, with
