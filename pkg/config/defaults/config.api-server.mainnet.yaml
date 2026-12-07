@@ -40,11 +40,23 @@ canton:
     cip56_package_id: "${CANTON_CIP56_PACKAGE_ID}"
     splice_transfer_package_id: "${CANTON_SPLICE_TRANSFER_PACKAGE_ID}"
     splice_holding_package_id: "${CANTON_SPLICE_HOLDING_PACKAGE_ID}"
+    external_tokens:
+      "${CANTON_USDCX_ISSUER_PARTY}":
+        registry_url: "${CANTON_USDCX_REGISTRY_URL}"
 
   bridge:
     package_id: "${CANTON_BRIDGE_PACKAGE_ID}"
     core_package_id: "${CANTON_BRIDGE_CORE_PACKAGE_ID}"
     module: "Wayfinder.Bridge"
+
+token_provider:
+  mode: indexer
+  indexer:
+    url: "${INDEXER_URL}"
+    instruments:
+      PROMPT: "${CANTON_ISSUER_PARTY}"
+      DEMO:   "${CANTON_ISSUER_PARTY}"
+      USDCx:  "${CANTON_USDCX_ISSUER_PARTY}"
 
 token:
   supported_tokens:

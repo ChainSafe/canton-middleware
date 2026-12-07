@@ -56,6 +56,11 @@ canton:
     cip56_package_id: "b17adfeb9c93c73cbf914314751ce3a994974b629e5d425dd623775e8e6d35df"
     splice_transfer_package_id: "55ba4deb0ad4662c4168b39859738a0e91388d252286480c7331b3f71a517281"
     splice_holding_package_id: "placeholder-updated-by-bootstrap"
+    # The devstack allocates the USDCx issuer at bootstrap; export its party id
+    # as CANTON_USDCX_ISSUER_PARTY before starting.
+    external_tokens:
+      "${CANTON_USDCX_ISSUER_PARTY}":
+        registry_url: "http://localhost:8090"
 
   bridge:
     package_id: "ab8f35674c9502b3b85a44ddbc61082479327d24269b8eb08e6db44754f8404d"
@@ -68,6 +73,7 @@ token_provider:
     instruments:
       PROMPT: "BridgeIssuer::1220192c25966fe2d53554dfe3a7e2c1c786268318f9870a26902935f3c912ac51ac"
       DEMO:   "BridgeIssuer::1220192c25966fe2d53554dfe3a7e2c1c786268318f9870a26902935f3c912ac51ac"
+      USDCx:  "${CANTON_USDCX_ISSUER_PARTY}"
 
 # Token metadata
 token:

@@ -76,8 +76,9 @@ that instrument and can therefore compute complete answers, including total supp
 
 **Scoped visibility.** For a token issued elsewhere, such as USDCx, the deployment sees only the holdings
 its own users hold. It has no view of the instrument's total issuance, and no view of holders on other
-participants. Reads that require issuer-level visibility are therefore not answerable, and a total supply
-query for such an instrument does not return a network-wide figure. This is a property of the privacy
+participants. Reads that require issuer-level visibility are therefore not answerable from its own data.
+For total supply it relays the figure the issuer publishes through its registry, and never the sum of the
+holdings it can see, which would disclose its users' aggregate position. This is a property of the privacy
 model, not a limitation of the indexer.
 
 The indexer inherits this boundary rather than implementing it. It subscribes to the Ledger API of one
@@ -139,8 +140,8 @@ serve the same purpose for counterparties who cannot hold their own keys either.
 ## 5. Known limitations
 
 - The `/eth` read surface is unauthenticated, as described in 3.3.
-- Total supply and holder-set queries are not answerable for externally issued instruments, as described
-  in 3.2.
+- Holder-set queries are not answerable for externally issued instruments, and their total supply is the
+  issuer's published figure rather than one computed here, as described in 3.2.
 - The indexer's internal API has no authentication and depends on network restriction.
 - Custodial keys for different users share a master encryption key, so compromise of the API process
   together with the master key compromises all custodial users.
