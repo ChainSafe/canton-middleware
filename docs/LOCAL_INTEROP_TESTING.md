@@ -13,7 +13,7 @@ This guide walks you through running the full Canton-EVM interoperability test l
 - **Docker** with Docker Compose v2
 - **Go 1.24+** ([install guide](https://go.dev/doc/install))
 - **Foundry/Cast** ([install guide](https://book.getfoundry.sh/getting-started/installation)) -- used for EIP-191 signing and Ethereum interactions
-- **DAML SDK 3.4.8** (only needed to rebuild DARs; pre-built DARs are included)
+- **DAML SDK 3.4.8** -- the bootstrap script builds the DARs with it (`curl -sSL https://get.daml.com/ | sh -s -- 3.4.8`)
 
 ## Quick Start (Two Commands)
 

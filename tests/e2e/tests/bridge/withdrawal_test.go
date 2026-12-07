@@ -22,6 +22,7 @@ import (
 //  3. Wait for the relayer to mint the Canton holding.
 //  4. Initiate a withdrawal via the WayfinderBridgeConfig DAML choice.
 //  5. Wait for the relayer to release tokens on Ethereum (EVM balance check).
+//  6. Wait for the relayer to mark the WithdrawalEvent completed on Canton.
 func TestWithdrawal_PROMPT_CantonToEthereum(t *testing.T) {
 	t.Parallel()
 
@@ -49,10 +50,13 @@ func TestWithdrawal_PROMPT_CantonToEthereum(t *testing.T) {
 	}
 
 	// Initiate a withdrawal of 1 PROMPT from the Canton holding.
-	sys.DSL.Withdraw(ctx, t, regResp.Party, regResp.Fingerprint, "PROMPT", "1", account.Address.Hex())
+	withdrawalEventCID := sys.DSL.Withdraw(ctx, t, regResp.Party, regResp.Fingerprint, "PROMPT", "1", account.Address.Hex())
 
 	// Wait for the relayer to release 1 PROMPT (1e18 wei) on Ethereum.
 	sys.DSL.WaitForEthBalance(ctx, t, tokenAddr, account.Address, new(big.Int).Add(balBefore, one18))
+
+	// The relayer then completes the WithdrawalEvent on Canton.
+	sys.DSL.WaitForWithdrawalCompleted(ctx, t, withdrawalEventCID)
 
 	// The remaining 1 PROMPT should still be visible on Canton and via the api-server.
 	// WaitForAPIBalance uses the same indexer data source as WaitForCantonBalance but

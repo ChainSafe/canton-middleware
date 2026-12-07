@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"math/rand/v2"
 	"strconv"
 	"sync"
 	"time"
@@ -24,6 +25,11 @@ import (
 // stuckTransferThreshold is the age beyond which a pending transfer is considered stuck
 // and eligible for retry during reconciliation.
 const stuckTransferThreshold = 15 * time.Minute
+
+// completionRetryInterval is how long completeReleasedWithdrawals waits before
+// trying again a withdrawal it could not complete. A random share of half the
+// interval is added so deferred withdrawals do not all come due together.
+const completionRetryInterval = time.Hour
 
 // minWithdrawalRetryDelay keeps reconciliation from retrying a Canton→Ethereum
 // transfer while its first release may still be waiting for a receipt, which
@@ -50,6 +56,12 @@ type EthereumBridgeClient interface {
 	) (common.Hash, error)
 	WatchDepositEvents(ctx context.Context, fromBlock uint64, handler func(*ethereum.DepositEvent) error) error
 	IsWithdrawalProcessed(ctx context.Context, cantonTxHash [32]byte) (bool, error)
+	FindWithdrawalTxHash(
+		ctx context.Context,
+		token common.Address,
+		recipient common.Address,
+		cantonTxHash [32]byte,
+	) (txHash common.Hash, found bool, err error)
 	IsTransactionPending(ctx context.Context, txHash common.Hash) (bool, error)
 	IsTransactionSuccessful(ctx context.Context, txHash common.Hash) (bool, error)
 	GetLastScannedBlock() uint64
@@ -100,6 +112,13 @@ type Engine struct {
 	// Destinations held for reconciliation retries.
 	ethDest    Destination
 	cantonDest Destination
+
+	// completionRetryAt records, by WithdrawalEvent contract ID, when a withdrawal
+	// whose completion failed may be tried again. unreleasedWarned records
+	// completed transfers already reported as having no release on-chain. Only the
+	// reconcile goroutine uses either.
+	completionRetryAt map[string]time.Time
+	unreleasedWarned  map[string]struct{}
 
 	// cancel stops all internal goroutines; set by Start.
 	cancel context.CancelFunc
@@ -531,7 +550,128 @@ func (e *Engine) runReconciliation(ctx context.Context) error {
 		e.maybeRetryTransfer(ctx, t, e.cantonDest, maxRetries, retryDelay)
 	}
 
+	e.completeReleasedWithdrawals(ctx)
+
 	return nil
+}
+
+// completeReleasedWithdrawals marks WithdrawalEvents complete on Canton once
+// their release has happened on Ethereum, on every path the post-submit hook
+// misses: retries, releases found already processed, and failures of the hook.
+func (e *Engine) completeReleasedWithdrawals(ctx context.Context) {
+	if e.cantonClient == nil || e.ethClient == nil {
+		return
+	}
+
+	pending, err := e.cantonClient.ListPendingWithdrawals(ctx)
+	if err != nil {
+		e.logger.Warn("Failed to list pending withdrawals on Canton", zap.Error(err))
+		return
+	}
+
+	for _, w := range pending {
+		completed, err := e.completeReleasedWithdrawal(ctx, w)
+		if err != nil {
+			// Every failure backs off, RPC errors included: a rate-limited
+			// provider must not be asked again a minute later.
+			e.deferCompletion(w.ContractID)
+			e.logger.Warn("Failed to complete released withdrawal on Canton",
+				zap.String("contract_id", w.ContractID), zap.Error(err))
+			continue
+		}
+		if completed {
+			e.logger.Info("Completed released withdrawal on Canton", zap.String("contract_id", w.ContractID))
+		}
+	}
+}
+
+func (e *Engine) completeReleasedWithdrawal(ctx context.Context, w *canton.WithdrawalEvent) (bool, error) {
+	if retryAt, ok := e.completionRetryAt[w.ContractID]; ok && time.Now().Before(retryAt) {
+		return false, nil
+	}
+
+	t, err := e.store.GetTransfer(ctx, w.EventID)
+	if err != nil {
+		return false, fmt.Errorf("get transfer: %w", err)
+	}
+	if t == nil || t.SourceTxHash != w.ContractID ||
+		(t.Status != relayer.TransferStatusCompleted && t.Status != relayer.TransferStatusFailed) {
+		// Not released by this relayer, or still being submitted or retried.
+		return false, nil
+	}
+
+	key, err := withdrawalReplayKey(w.ContractID)
+	if err != nil {
+		return false, fmt.Errorf("derive replay key: %w", err)
+	}
+	released, err := e.ethClient.IsWithdrawalProcessed(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("check release: %w", err)
+	}
+	if !released {
+		if t.Status == relayer.TransferStatusCompleted {
+			e.warnCompletedWithoutRelease(w)
+		}
+		return false, nil
+	}
+
+	var evmTxHash string
+	if t.DestinationTxHash != nil {
+		evmTxHash = *t.DestinationTxHash
+	}
+	if evmTxHash == "" {
+		txHash, found, err := e.ethClient.FindWithdrawalTxHash(ctx,
+			common.HexToAddress(e.config.EthTokenContract), common.HexToAddress(w.EvmDestination), key)
+		if err != nil {
+			return false, fmt.Errorf("find release transaction: %w", err)
+		}
+		if !found {
+			return false, errors.New("release transaction not found in recent blocks")
+		}
+		evmTxHash = txHash.Hex()
+	}
+
+	if t.Status == relayer.TransferStatusFailed {
+		// Retries were given up, but a release submitted earlier was mined.
+		if err := e.store.UpdateTransferStatus(ctx, w.EventID, relayer.TransferStatusCompleted, &evmTxHash, nil); err != nil {
+			return false, fmt.Errorf("mark released transfer completed: %w", err)
+		}
+		e.logger.Info("Transfer marked failed was released on Ethereum; marked completed",
+			zap.String("id", w.EventID), zap.String("release_tx", evmTxHash))
+	}
+
+	if err := e.cantonClient.CompleteWithdrawal(ctx, canton.CompleteWithdrawalRequest{
+		WithdrawalEventCID: w.ContractID,
+		EvmTxHash:          evmTxHash,
+	}); err != nil {
+		return false, err
+	}
+	delete(e.completionRetryAt, w.ContractID)
+	return true, nil
+}
+
+// warnCompletedWithoutRelease reports, once per withdrawal, a transfer recorded
+// as completed whose release is not set on the bridge contract: the tokens were
+// burned on Canton but not released on Ethereum.
+func (e *Engine) warnCompletedWithoutRelease(w *canton.WithdrawalEvent) {
+	if _, done := e.unreleasedWarned[w.ContractID]; done {
+		return
+	}
+	if e.unreleasedWarned == nil {
+		e.unreleasedWarned = make(map[string]struct{})
+	}
+	e.unreleasedWarned[w.ContractID] = struct{}{}
+	e.logger.Warn("Withdrawal recorded as completed but not released on Ethereum; needs manual review",
+		zap.String("id", w.EventID), zap.String("contract_id", w.ContractID))
+}
+
+// deferCompletion postpones the next attempt to complete a withdrawal on Canton.
+func (e *Engine) deferCompletion(contractID string) {
+	if e.completionRetryAt == nil {
+		e.completionRetryAt = make(map[string]time.Time)
+	}
+	jitter := rand.N(completionRetryInterval / 2) //nolint:gosec // spreading retries, not security
+	e.completionRetryAt[contractID] = time.Now().Add(completionRetryInterval + jitter)
 }
 
 // maybeRetryTransfer checks whether a pending transfer should be retried or given up on.
@@ -598,8 +738,7 @@ func (e *Engine) completeIfMinted(ctx context.Context, t *relayer.Transfer) bool
 }
 
 // retryStuckTransfer attempts to resubmit a pending transfer that has been stuck.
-// The Raw field is not available for reconstructed events; best-effort side effects
-// (CompleteWithdrawal) are skipped on this path.
+// CompleteWithdrawal for a withdrawal released here is done by completeReleasedWithdrawals.
 func (e *Engine) retryStuckTransfer(ctx context.Context, t *relayer.Transfer, dest Destination) {
 	if dest == nil {
 		e.logger.Error("No destination available for stuck transfer retry", zap.String("id", t.ID))

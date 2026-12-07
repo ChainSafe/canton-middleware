@@ -26,6 +26,74 @@ func (_m *EthereumBridgeClient) EXPECT() *EthereumBridgeClient_Expecter {
 	return &EthereumBridgeClient_Expecter{mock: &_m.Mock}
 }
 
+// FindWithdrawalTxHash provides a mock function with given fields: ctx, token, recipient, cantonTxHash
+func (_m *EthereumBridgeClient) FindWithdrawalTxHash(ctx context.Context, token common.Address, recipient common.Address, cantonTxHash [32]byte) (common.Hash, bool, error) {
+	ret := _m.Called(ctx, token, recipient, cantonTxHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindWithdrawalTxHash")
+	}
+
+	var r0 common.Hash
+	var r1 bool
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, common.Address, common.Address, [32]byte) (common.Hash, bool, error)); ok {
+		return rf(ctx, token, recipient, cantonTxHash)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, common.Address, common.Address, [32]byte) common.Hash); ok {
+		r0 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(common.Hash)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, common.Address, common.Address, [32]byte) bool); ok {
+		r1 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, common.Address, common.Address, [32]byte) error); ok {
+		r2 = rf(ctx, token, recipient, cantonTxHash)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// EthereumBridgeClient_FindWithdrawalTxHash_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindWithdrawalTxHash'
+type EthereumBridgeClient_FindWithdrawalTxHash_Call struct {
+	*mock.Call
+}
+
+// FindWithdrawalTxHash is a helper method to define mock.On call
+//   - ctx context.Context
+//   - token common.Address
+//   - recipient common.Address
+//   - cantonTxHash [32]byte
+func (_e *EthereumBridgeClient_Expecter) FindWithdrawalTxHash(ctx interface{}, token interface{}, recipient interface{}, cantonTxHash interface{}) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	return &EthereumBridgeClient_FindWithdrawalTxHash_Call{Call: _e.mock.On("FindWithdrawalTxHash", ctx, token, recipient, cantonTxHash)}
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) Run(run func(ctx context.Context, token common.Address, recipient common.Address, cantonTxHash [32]byte)) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(common.Address), args[2].(common.Address), args[3].([32]byte))
+	})
+	return _c
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) Return(txHash common.Hash, found bool, err error) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Return(txHash, found, err)
+	return _c
+}
+
+func (_c *EthereumBridgeClient_FindWithdrawalTxHash_Call) RunAndReturn(run func(context.Context, common.Address, common.Address, [32]byte) (common.Hash, bool, error)) *EthereumBridgeClient_FindWithdrawalTxHash_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetLastScannedBlock provides a mock function with no fields
 func (_m *EthereumBridgeClient) GetLastScannedBlock() uint64 {
 	ret := _m.Called()
