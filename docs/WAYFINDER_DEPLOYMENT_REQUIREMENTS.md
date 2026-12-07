@@ -3,7 +3,7 @@
 > **Note:** This document was written for the Wayfinder showcase and may be outdated. Key changes since this was written:
 > - All users are now **external parties** using the **Interactive Submission API** (no ~200 internal party limit)
 > - Bootstrap flow has changed -- see [Local Interop Testing](LOCAL_INTEROP_TESTING.md) and [DevNet Interop Testing](DEVNET_INTEROP_TESTING.md)
-> - Canton signing keys use **secp256k1** (not ed25519)
+> - Parties this middleware allocates sign with **secp256k1** keys; Canton also accepts Ed25519, P-256 and P-384 (see [Signer Architecture](SIGNER_ARCHITECTURE.md) §2.4)
 
 This document outlines what Wayfinder needs to prepare for:
 1. **Single Transfer Showcase** - using ChainSafe infrastructure
