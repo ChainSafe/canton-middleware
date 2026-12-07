@@ -540,3 +540,51 @@ matter most, the second separating clients that signed too slowly from clients s
 ownership: the API server answers registration, authentication and prepare/execute itself; transfer lists
 come from the indexer, whose failures other than a 404 arrive uncategorised and so reach you as a 500
 rather than a 502; balance and supply reads go to Canton unless `token_provider.mode` is `indexer`.
+
+## 7. Bridging PROMPT between Ethereum and Canton
+
+The relayer moves PROMPT between an Ethereum chain and Canton. Nothing in this API sends a bridge
+transaction for you: deposits are an ordinary contract call from the user's wallet, and withdrawals are an
+operator action. The full sequence is in `docs/ARCHITECTURE.md` (Flows 2 and 2b).
+
+### 7.1 Deposit: Ethereum to Canton
+
+The recipient must be a user registered with an EVM address (section 3). The bridge identifies them by
+the `fingerprint` returned at that registration: `keccak256` of their EVM address, a 32-byte value written
+as `0x` and 64 hex digits. A Canton-native registration, which links an existing Canton party, returns
+that party's namespace fingerprint instead: 34 bytes (`1220…`), which doesn't fit the contract's
+`bytes32`. Users registered that way can't receive bridge deposits.
+
+1. Approve the bridge contract to spend the amount on the PROMPT token (`approve(bridge, amount)`).
+2. Call `depositToCanton(token, amount, cantonRecipient)` on the bridge contract, with the PROMPT token
+   address, the amount in the token's base units, and the fingerprint as `cantonRecipient`.
+
+The relayer sees the `DepositToCanton` event and mints the amount to the user's party on Canton. The
+balance then appears in `balanceOf` on `/eth` and in the REST balance endpoints. A deposit below the
+contract's `minTransferAmount`, above its `maxTransferAmount`, or made while the bridge is paused reverts
+on Ethereum and never reaches the relayer.
+
+Canton holds 10 decimal places and PROMPT has 18, so deposit an amount with at most 10 decimals: a
+multiple of 10^8 base units.
+
+> **Check the fingerprint before depositing.** The contract rejects only a zero `cantonRecipient`. Tokens
+> deposited to a fingerprint that isn't registered, or is mistyped, are locked in the bridge. The relayer
+> can't resolve such a fingerprint to a party, so it can't mint, and the transfer fails once its retries
+> run out. Only the bridge owner can recover the tokens: pause the bridge, then call `emergencyWithdraw`,
+> which sends them to the owner, who returns them to the depositor by hand.
+
+### 7.2 Withdrawal: Canton to Ethereum
+
+Withdrawals are started by the bridge operator. Burning a `CIP56Holding` needs the issuer, who is its only
+signatory, so there is no user-facing withdrawal endpoint. The operator burns the holding on Canton, and
+the relayer then releases the tokens from the bridge contract to the EVM destination and marks the
+`WithdrawalEvent` completed on Canton.
+
+### 7.3 Status
+
+The relayer serves read-only status on its own port, documented in `docs/openapi/relayer.yaml`:
+`GET /api/v1/transfers` lists recent transfers in both directions, `GET /api/v1/transfers/{id}` returns one,
+and `GET /api/v1/status` summarises the relayer. A transfer is `pending` while the relayer is applying
+it or retrying, `completed` once it has been applied on the destination chain, and `failed` once retries
+are exhausted. A `failed` transfer is not retried; an operator requeues it (`docs/ARCHITECTURE.md`,
+Reconciliation). This port is internal; restrict network access to it.

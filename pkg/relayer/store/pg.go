@@ -60,6 +60,7 @@ func (s *PGStore) GetTransfer(ctx context.Context, id string) (*relayer.Transfer
 }
 
 // UpdateTransferStatus updates the status, optional destination tx hash, and optional error message.
+// A completed transfer is final and is left unchanged.
 func (s *PGStore) UpdateTransferStatus(
 	ctx context.Context,
 	id string,
@@ -74,7 +75,8 @@ func (s *PGStore) UpdateTransferStatus(
 		Set("destination_tx_hash = ?", destTxHash).
 		Set("error_message = ?", errMsg).
 		Set("updated_at = ?", now).
-		Where("id = ?", id)
+		Where("id = ?", id).
+		Where("status <> ?", relayer.TransferStatusCompleted)
 
 	if status == relayer.TransferStatusCompleted {
 		q = q.Set("completed_at = ?", now)
@@ -89,7 +91,7 @@ func (s *PGStore) UpdateTransferStatus(
 		return fmt.Errorf("update transfer status rows affected: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("transfer %s not found", id)
+		return fmt.Errorf("transfer %s not found or already completed", id)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -14,9 +15,11 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	cantoneth "github.com/chainsafe/canton-middleware/pkg/ethereum"
 	"github.com/chainsafe/canton-middleware/tests/e2e/devstack/presets"
@@ -272,32 +275,8 @@ func sendERC20Transfer(
 	ctx context.Context, t *testing.T, client *ethclient.Client, from stack.Account, token, to common.Address, amount *big.Int,
 ) common.Hash {
 	t.Helper()
-	key, err := crypto.HexToECDSA(from.PrivateKey)
-	if err != nil {
-		t.Fatalf("parse key: %v", err)
-	}
-	chainID, err := client.ChainID(ctx)
-	if err != nil {
-		t.Fatalf("eth_chainId: %v", err)
-	}
-	nonce, err := client.PendingNonceAt(ctx, from.Address)
-	if err != nil {
-		t.Fatalf("eth_getTransactionCount: %v", err)
-	}
-	erc20, err := abi.JSON(strings.NewReader(cantoneth.ERC20ABI))
-	if err != nil {
-		t.Fatalf("parse ERC-20 ABI: %v", err)
-	}
-	data, err := erc20.Pack("transfer", to, amount)
-	if err != nil {
-		t.Fatalf("pack transfer: %v", err)
-	}
-	tx := gethtypes.NewTx(&gethtypes.LegacyTx{Nonce: nonce, To: &token, Gas: 100_000, GasPrice: big.NewInt(1), Data: data})
-	signed, err := gethtypes.SignTx(tx, gethtypes.LatestSignerForChainID(chainID), key)
-	if err != nil {
-		t.Fatalf("sign transfer: %v", err)
-	}
-	if err = client.SendTransaction(ctx, signed); err != nil {
+	signed := signERC20Call(ctx, t, client, from, token, packERC20(t, "transfer", to, amount))
+	if err := client.SendTransaction(ctx, signed); err != nil {
 		t.Fatalf("eth_sendRawTransaction: %v", err)
 	}
 	return signed.Hash()
@@ -493,6 +472,191 @@ func TestRPC_Call_BalanceOf_DEMO(t *testing.T) {
 	}
 	if len(result) != 32 {
 		t.Fatalf("expected 32-byte uint256, got %d bytes", len(result))
+	}
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// eth_* write path: eth_sendRawTransaction → eth_getTransactionReceipt →
+// eth_getTransactionByHash, as a wallet submits an ERC-20 transfer.
+// ──────────────────────────────────────────────────────────────────────────────
+
+var transferEventTopic = crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+
+// packERC20 ABI-encodes a call to an ERC-20 method.
+func packERC20(t *testing.T, method string, args ...any) []byte {
+	t.Helper()
+	erc20, err := abi.JSON(strings.NewReader(cantoneth.ERC20ABI))
+	if err != nil {
+		t.Fatalf("parse ERC-20 ABI: %v", err)
+	}
+	data, err := erc20.Pack(method, args...)
+	if err != nil {
+		t.Fatalf("pack %s: %v", method, err)
+	}
+	return data
+}
+
+// signERC20Call signs a zero-value, zero-fee type-2 transaction to tokenAddr
+// from account, the transaction shape a wallet sends to the facade.
+func signERC20Call(
+	ctx context.Context, t *testing.T, client *ethclient.Client, account stack.Account, tokenAddr common.Address, data []byte,
+) *gethtypes.Transaction {
+	t.Helper()
+	key, err := crypto.HexToECDSA(account.PrivateKey)
+	if err != nil {
+		t.Fatalf("parse private key: %v", err)
+	}
+	chainID, err := client.ChainID(ctx)
+	if err != nil {
+		t.Fatalf("eth_chainId: %v", err)
+	}
+	nonce, err := client.PendingNonceAt(ctx, account.Address)
+	if err != nil {
+		t.Fatalf("eth_getTransactionCount: %v", err)
+	}
+	tx, err := gethtypes.SignTx(gethtypes.NewTx(&gethtypes.DynamicFeeTx{
+		ChainID:   chainID,
+		Nonce:     nonce,
+		GasTipCap: big.NewInt(0),
+		GasFeeCap: big.NewInt(0),
+		Gas:       100_000,
+		To:        &tokenAddr,
+		Value:     big.NewInt(0),
+		Data:      data,
+	}), gethtypes.LatestSignerForChainID(chainID), key)
+	if err != nil {
+		t.Fatalf("sign transaction: %v", err)
+	}
+	return tx
+}
+
+// TestRPC_SendRawTransaction_Transfer submits a DEMO transfer through
+// eth_sendRawTransaction and checks the receipt, the transaction lookup and the
+// recipient's balance.
+func TestRPC_SendRawTransaction_Transfer(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewFullStack(t)
+	ctx := context.Background()
+	client := sys.APIServer.RPC()
+	sender, recipient := sys.Accounts.User1, sys.Accounts.User2
+	demo := sys.Tokens.DEMO.Address
+
+	senderReg := sys.DSL.RegisterUser(ctx, t, sender)
+	sys.DSL.RegisterUser(ctx, t, recipient)
+	sys.DSL.MintDEMO(ctx, t, senderReg.Party, "50")
+	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.DEMO, sender.Address, "50")
+
+	unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(sys.Tokens.DEMO.Decimals)), nil)
+	amount := new(big.Int).Mul(big.NewInt(10), unit) // 10 DEMO in base units
+	data := packERC20(t, "transfer", recipient.Address, amount)
+	tx := signERC20Call(ctx, t, client, sender, demo, data)
+
+	if err := client.SendTransaction(ctx, tx); err != nil {
+		t.Fatalf("eth_sendRawTransaction: %v", err)
+	}
+
+	receipt := sys.DSL.WaitForAPITxReceipt(ctx, t, tx.Hash())
+	if receipt.TxHash != tx.Hash() {
+		t.Fatalf("receipt tx hash = %s, want %s", receipt.TxHash.Hex(), tx.Hash().Hex())
+	}
+	if len(receipt.Logs) != 1 {
+		t.Fatalf("expected 1 Transfer log, got %d", len(receipt.Logs))
+	}
+	lg := receipt.Logs[0]
+	if lg.Address != demo {
+		t.Fatalf("log address = %s, want %s", lg.Address.Hex(), demo.Hex())
+	}
+	wantTopics := []common.Hash{
+		transferEventTopic,
+		common.BytesToHash(sender.Address.Bytes()),
+		common.BytesToHash(recipient.Address.Bytes()),
+	}
+	if len(lg.Topics) != len(wantTopics) {
+		t.Fatalf("expected %d topics, got %d", len(wantTopics), len(lg.Topics))
+	}
+	for i, want := range wantTopics {
+		if lg.Topics[i] != want {
+			t.Fatalf("topic[%d] = %s, want %s", i, lg.Topics[i].Hex(), want.Hex())
+		}
+	}
+	if got := new(big.Int).SetBytes(lg.Data); got.Cmp(amount) != 0 {
+		t.Fatalf("log amount = %s, want %s", got, amount)
+	}
+
+	// Read as raw JSON: the facade's transaction objects are checked field by
+	// field rather than through go-ethereum's signed-transaction decoder.
+	var got map[string]any
+	if err := client.Client().CallContext(ctx, &got, "eth_getTransactionByHash", tx.Hash()); err != nil {
+		t.Fatalf("eth_getTransactionByHash: %v", err)
+	}
+	if got == nil {
+		t.Fatalf("eth_getTransactionByHash returned null for %s", tx.Hash().Hex())
+	}
+	for field, want := range map[string]string{
+		"hash":        tx.Hash().Hex(),
+		"from":        sender.Address.Hex(),
+		"to":          demo.Hex(),
+		"input":       hexutil.Encode(data),
+		"blockNumber": hexutil.EncodeBig(receipt.BlockNumber),
+	} {
+		if v, _ := got[field].(string); !strings.EqualFold(v, want) {
+			t.Fatalf("transaction %s = %q, want %q", field, v, want)
+		}
+	}
+
+	sys.DSL.WaitForAPIBalance(ctx, t, &sys.Tokens.DEMO, recipient.Address, "10")
+}
+
+// TestRPC_SendRawTransaction_RejectsApproveAndTransferFrom checks that the
+// allowance-based ERC-20 calls, which CIP-56 has no equivalent for, are
+// rejected synchronously as invalid params instead of producing a receipt.
+func TestRPC_SendRawTransaction_RejectsApproveAndTransferFrom(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewAPIStack(t)
+	ctx := context.Background()
+	client := sys.APIServer.RPC()
+	sender, other := sys.Accounts.User1, sys.Accounts.User2
+	sys.DSL.RegisterUser(ctx, t, sender)
+
+	one := big.NewInt(1)
+	calls := map[string][]byte{
+		"approve":      packERC20(t, "approve", other.Address, one),
+		"transferFrom": packERC20(t, "transferFrom", sender.Address, other.Address, one),
+	}
+	for name, data := range calls {
+		tx := signERC20Call(ctx, t, client, sender, sys.Tokens.DEMO.Address, data)
+		err := client.SendTransaction(ctx, tx)
+		var rpcErr rpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32602 {
+			t.Fatalf("%s: expected invalid-params error (-32602), got %v", name, err)
+		}
+		// The code alone would also match a bad selector or encoding.
+		if want := "unsupported method: " + name; !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: expected %q, got %v", name, want, err)
+		}
+	}
+}
+
+// TestRPC_Call_Allowance verifies that allowance() returns zero: CIP-56 has no
+// allowances, so none is ever granted.
+func TestRPC_Call_Allowance(t *testing.T) {
+	t.Parallel()
+
+	sys := presets.NewAPIStack(t)
+	ctx := context.Background()
+	demo := sys.Tokens.DEMO.Address
+
+	result, err := sys.APIServer.RPC().CallContract(ctx, ethereum.CallMsg{
+		To:   &demo,
+		Data: packERC20(t, "allowance", sys.Accounts.User1.Address, sys.Accounts.User2.Address),
+	}, nil)
+	if err != nil {
+		t.Fatalf("eth_call allowance: %v", err)
+	}
+	if len(result) != 32 || new(big.Int).SetBytes(result).Sign() != 0 {
+		t.Fatalf("expected a zero uint256 allowance, got %x", result)
 	}
 }
 
