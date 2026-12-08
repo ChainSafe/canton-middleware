@@ -6,7 +6,7 @@ implementations it supports, and what each one is trusted for.
 Canton exposes one signing interface, the Interactive Submission API. Everything above it is
 interchangeable, so this document describes one seam and three things that plug into it. They differ only
 in where the private key lives and who holds the authority to use it. One of the three ships and is the
-default. One is implemented and tested but gated off in deployed builds. One is a specification with no
+default. One is implemented and tested, and off unless a deployment turns it on. One is a specification with no
 implementation. The status of each is stated where it is described rather than left to be inferred.
 
 This document extends the component view in `docs/ARCHITECTURE.md` and the key-material section of
@@ -153,14 +153,12 @@ No `endowment:network-access` is requested, so the snap cannot reach the middlew
 itself. Signing methods additionally refuse non-HTTPS callers other than loopback (`origin.ts`), and every
 signature requires a dialog approval in `index.ts`.
 
-**A deployed image has the flow turned off.** `NON_CUSTODIAL_ENABLED` is
-`import.meta.env.VITE_ENABLE_NON_CUSTODIAL === "true"` (`packages/dapp/src/lib/features.ts`) and gates the
-registration choice screen, the install and sign pages, and the snap hook. The Dockerfile writes
-`VITE_ENABLE_NON_CUSTODIAL=__VITE_ENABLE_NON_CUSTODIAL__` as a build-time placeholder, and its own comment
-records the consequence: the `=== "true"` comparison against a placeholder is constant-folded to `false` by
-the minifier, so the entrypoint's runtime substitution cannot switch it back on. Image deployments always
-get the non-custodial path off. Enabling it requires rebuilding the dapp with the variable set, or moving to
-a runtime config object. The server side is not gated: `/register/prepare-topology` and the
+**The flow is off unless a deployment turns it on.** `VITE_ENABLE_NON_CUSTODIAL` gates the registration
+choice screen, the install and sign pages, and the snap hook. Since canton-snap#133 the dApp image reads it
+at container start, with the middleware URL and the network, so the same image serves either setting. The
+entrypoint refuses to start on any value other than `true`, `false` or unset, and unset means custodial
+only. Before #133 the value was folded into the bundle at build time, so no deployed image could turn the
+flow on. The server side is not gated: `/register/prepare-topology` and the
 `key_mode: external` branch of `/register` are always live, as are the prepare and execute transfer
 endpoints that a snap-signed client uses.
 
@@ -188,6 +186,44 @@ backend would be selected by config at the point where the cipher is built today
 Treat it as the design that discharges the rotation and blast radius problems named in 2.1, not as a
 capability any operator can turn on. A smaller step, KMS-backed encryption of the existing custodial key
 blobs, is tracked in [#390](https://github.com/ChainSafe/canton-middleware/issues/390).
+
+**Two ways an institution could connect.** The first needs no change: the institution's own system calls the
+prepare and execute endpoints as an external-mode user, gets the signature from its custody provider, and the
+middleware sees only a DER signature (6.3). The second puts the provider behind the API server, so the
+institution makes one call and the server obtains the signature. That is the custody-partner flow, and like
+the rest of this section it is design only:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Institution client
+    participant A as API server
+    participant P as Custody provider API
+    participant L as Canton participant
+    C->>A: Transfer request (authenticated)
+    A->>A: Resolve party, key_mode and the provider key reference
+    A->>L: PrepareSubmission
+    L-->>A: PreparedTransaction and its hash
+    A->>A: Per-key policy (5.1), audit record (5.2)
+    A->>P: Sign request: key reference, sha256(hash), transfer details
+    P->>P: Provider policy engine and approvals
+    alt Approved
+        P-->>A: Signature, normalized to low-S DER
+        A->>L: ExecuteSubmission, SignedBy = the key's fingerprint
+        L-->>A: Update id
+        A-->>C: Completed, with the update id
+    else Refused, or the prepared transfer expired
+        P-->>A: Refusal
+        A-->>C: Refused, and nothing is submitted
+    end
+```
+
+The provider generates the key and exports only the public half, from which the API server builds the
+party's topology at registration, as it does for the Snap (3.2). The provider signs the topology hash the
+same way it signs transfers. Two limits carry over from the other paths. The transfer details the provider's
+policy engine sees come from the API server, and the provider can't check them against the digest unless it
+decodes the prepared transaction itself, the same gap as 4.4. And an approval slower than the prepared
+transfer's validity window means preparing again, which is why latency is an evaluation criterion (7.3).
 
 ### 2.4 Deviations from the proposal
 
@@ -450,7 +486,7 @@ minutes, from `messageMaxAge` in the same file. The read endpoints are different
 passthrough when it is absent. All three shipped api-server configurations supply the block, so a
 deployment built from them is access-controlled. The caveat is the failure mode rather than the shipped
 default: omitting the block does not fail startup, it logs a warning and leaves the handlers resolving the
-caller from an unverified address query parameter. Section 8 records it.
+caller from an unverified address query parameter. Section 9 records it.
 
 **The prefix is not validated.** `auth.ValidateTimedMessage` takes the substring after the last colon,
 parses it as a Unix timestamp and checks that it is within `maxAge`. Nothing inspects the text before the
@@ -520,6 +556,85 @@ across handlers. The natural home is a policy check between the service layer an
 against the prepared transaction rather than the raw request, because the prepared transaction is the only
 representation that both the operator and the ledger agree on. That is a design position, not an
 implementation: no such layer exists today.
+
+### 5.1 Per-key policy (design)
+
+**Nothing in this subsection is implemented.** A policy belongs to a key rather than to a user, and it is
+evaluated against the prepared transaction before any signer is asked for a signature.
+
+| Rule | Evaluated against | Paths |
+|---|---|---|
+| Value limit per transaction, per instrument | The amount in the prepared transaction | Custodial, institutional |
+| Rolling daily limit | This key's executed transfers in the last 24 hours | Custodial, institutional |
+| Allowed counterparties | The recipient party | All |
+| Allowed instruments | The instrument id | All |
+| Time window | Server time at prepare | Institutional |
+| Dual control above a threshold | The amount | Institutional, through the provider's approvals |
+| Frozen | A per-user flag the operator sets | All |
+
+**How each path applies it.**
+
+- **Custodial.** The check sits between the service layer and the key resolver, so a refusal means no
+  signature is ever produced.
+- **Snap.** The user's approval in MetaMask is the signing decision, but the server can still refuse at
+  prepare, before the user is asked, and at execute, if the key has been frozen in between.
+- **Institutional.** The middleware checks the same rules first, and the provider then applies its own policy.
+  A refusal on either side ends the request, and the middleware never retries a refused request another way.
+
+**It fails closed.** If a rule can't be evaluated, because the policy store is unavailable or the instrument is
+unknown, the request is refused.
+
+**The freeze rule closes a gap that exists today.** The operator can't fully stop a compromised party: the
+allowlist gates registration, transfers to a raw party id and custodial sends, but not an external user's
+transfers to other registered users, and user rows have no disable flag (8.4). As long as only the operator holds
+Ledger API credentials for the participant, the API server is the only route by which a user's transaction
+reaches the ledger, so a freeze checked at prepare and execute would stop that party.
+
+### 5.2 Signing audit log (design)
+
+**What exists today is operational logging.** The transfer service's logging wrapper (`pkg/transfer/log.go`)
+writes an Info line when each prepare, execute, accept, withdraw and custodial send starts and ends:
+
+- on prepare, the sender's EVM address, the recipient, the amount and the token, then the transfer id and the
+  party;
+- on execute, the transfer id, `signed_by` and the outcome, with the signature itself redacted.
+
+The custodial accept worker logs each offer it accepts (`pkg/custodial/accept_worker.go`). These lines go to
+standard output with the rest of the server's logs, and they're kept for as long as the operator's log
+pipeline keeps them. They don't record the transaction hash, the calling origin or a policy result, and
+nothing makes them tamper-evident, so they aren't an audit log.
+
+**The design.** The API server writes one record per signing request, before the signature is used:
+
+| Field | Content |
+|---|---|
+| Party | The party id, the key fingerprint and the `key_mode` |
+| Transaction | The `PrepareSubmission` hash and the transfer id |
+| Origin | The authenticated EVM address, the endpoint and a request id, plus the browser's `Origin` header where present |
+| Decision | Signed, refused by policy, refused by the user or the provider, or expired |
+| Policy result | Which rules ran, and which one refused |
+| Timestamps | At prepare and at the decision, with the Canton update id on success |
+
+**Who records the decision.**
+
+- **Custodial.** The server is the signer, so it records the decision itself.
+- **Snap.** The decision happens in MetaMask, and the Snap has no network access with which to report it. The
+  server records the prepare, then the execute or the expiry. An expired prepare means the user declined or
+  abandoned the request, and the server can't tell which.
+- **Institutional.** The server records its side, and the provider keeps its own log of approvals. The request
+  id joins the two.
+
+**Storage.** An append-only table in the API server's PostgreSQL. The server's database role can insert into
+it but not update or delete, and each record carries the hash of the one before it, so a removed or edited
+record breaks the chain. If the record can't be written, the request is refused.
+
+**Retention.** A proposed default of five years, configurable so an operator can match its own record-keeping
+obligations.
+The API server never deletes records itself.
+
+**Who can read it.** The operator's security and compliance staff, through a read-only database role. No API
+endpoint exposes it. The records link EVM addresses to parties, which the privacy model keeps private
+(`docs/SECURITY_AND_PRIVACY_MODEL.md`).
 
 
 ---
@@ -606,6 +721,32 @@ material only.
 | Silent fingerprint enumeration across key indices | A consented origin | Limited to the exact `(origin, keyIndex)` pairs approved | Mitigated by per-keyIndex consent |
 | Stale consent after a site is compromised | Attacker who takes over a previously trusted origin | Silent fingerprint reads resume | Not mitigated. No revoke method |
 | Key exfiltration from the Snap | Malicious bundle | None over the network | Mitigated. `snap.manifest.json` requests no `endowment:network-access` |
+| Malicious version published to npm | Attacker with a maintainer's npm account | Code that signs as every user who installs it | Partly mitigated. Releases come only from the release workflow, with provenance, so a version without it stands out. npm refuses token publishes only if the package's publishing setting disallows them |
+| Malicious change merged before a release | Compromised maintainer account, or a missed review | The same | Partly mitigated. Merges to `main` need an approving review; the publish job has no separate approval |
+| Bundle swapped after the build | Attacker between the build and the install | MetaMask refuses the install | Mitigated. MetaMask checks the bundle against the manifest's `shasum`, and the bundle reproduces from the tag |
+| An update that adds permissions | Any of the above | Network access alongside the key | Mitigated. MetaMask asks the user to approve an update's new permissions |
+
+**Supply chain.** The Snap runs inside MetaMask with the user's Canton key, so whoever can change the code users
+install can sign as them. The ways in are npm, the maintainers' accounts and the release workflow. What stands
+in the way:
+
+- **Trusted publishing.** From 1.0.0, versions are published by the `release-please.yml` workflow of
+  `ChainSafe/canton-snap` through npm's OIDC trusted publishing, with no npm token to steal. Each carries an SLSA
+  provenance attestation naming the commit and the workflow run, which `npm audit signatures` verifies.
+- **The workflow builds what was reviewed.** It runs only for a release-please release, checks out the release
+  tag, checks that the tag, `package.json` and `snap.manifest.json` agree on the version, and runs lint and both
+  test suites before it publishes.
+- **The bundle reproduces.** Built from the `snap-v1.0.1` tag with Node 22.20.0, `dist/bundle.js` is
+  byte-identical to the npm 1.0.1 tarball (the release job builds on Node 20). The build writes the manifest
+  `shasum` that npm carries; the manifest committed at the tag had a stale one, which canton-snap#135 corrects.
+  The comparison is manual: CI doesn't compare against npm.
+- **MetaMask checks the bundle and the permissions.** It refuses a bundle whose hash doesn't match the
+  manifest, and it shows an update's new permissions for approval before the update runs.
+
+**What isn't covered.** The publish job has no approval step of its own, so a merged release PR publishes
+without a second sign-off. And the dApp asks for `^1.0.1` (canton-snap#132), so a new 1.x release reaches new
+installs without a dApp change. The registry listing in M6 adds a gate: stock MetaMask installs only the
+versions MetaMask's registry has approved.
 
 ### 6.3 Institutional signing
 
@@ -703,10 +844,17 @@ Nothing in that path is an EVM transaction, so a provider that only signs Ethere
 its own hashing over an RLP or typed envelope, cannot serve this interface. Raw secp256k1 digest signing
 with a DER or recoverable (r, s) output is the entry condition, checked before anything else.
 
-**The remaining criteria**, applied only to providers that pass that filter: whether a party can be
-allocated against a provider-generated key with only SPKI public material exported; per-key authorization
-policy expressive enough to bound what the middleware may request; signing latency inside the
-PrepareSubmission → sign → ExecuteSubmission round trip; and audit log fidelity.
+**The remaining criteria** are applied only to providers that pass that filter:
+
+| Area | Criterion | Why it matters here |
+|---|---|---|
+| Technical | A party can be allocated against a provider-generated key, with only the public key exported, as SPKI or a raw point | Registration needs only the public half (3.2) |
+| Technical | Per-key policy expressive enough for 5.1, with a refusal returned as an error | The middleware fails closed on a refusal |
+| Operational | Signing latency, approvals included, inside the prepared transfer's validity window | A slower signature means preparing again |
+| Operational | An exportable audit log carrying the middleware's request id | Joins the provider's record to the middleware's (5.2) |
+| Jurisdiction | Where the provider is licensed and supervised, where its keys and signing infrastructure sit, and which law governs the contract | Decides which institutions can use it, and whether custody stays inside their jurisdiction |
+| Compliance | Independent attestation (SOC 2 Type II or ISO 27001), regulatory status as a custodian, insurance of keys in custody, and incident-notification terms | What an institution's own compliance review asks for |
+| Commercial | Pricing (per key, per signature or by assets held), minimums and onboarding fees, contract term, service levels, and exit terms, including whether the key can leave with the institution | Running cost per party, and lock-in, since a party can't be re-keyed through this middleware (7.1) |
 
 **The gate is the grant's, reproduced unchanged.** Track A, preferred, is a partnership integration against
 an established custody provider, evaluation set Fireblocks, BitGo, Anchorage Digital and Copper plus any
@@ -714,21 +862,145 @@ further providers identified. Track B is the fallback if no partnership is reach
 technically acceptable terms within the first four weeks of the workstream, and is an in-house KMS-backed
 signer against AWS KMS as primary target, abstracted so a second provider can be added without rework. The
 trigger is week four, the criterion is acceptable terms, the default outcome is Track B. Both tracks end at
-the same signer interface, so the choice never reaches orchestration code. The workstream has not started.
+the same signer interface, so the choice never reaches orchestration code.
+
+| | Track A: provider partnership | Track B: in-house KMS signer |
+|---|---|---|
+| Chosen when | By week four, a provider passes the technical filter and the jurisdiction and compliance criteria, and agrees terms | Week four ends without that |
+| Must also show | A party allocated on DevNet against a provider key, and one transfer signed through the provider | AWS KMS signs with an `ECC_SECG_P256K1` key in `DIGEST` mode, and the signature, normalized to low-S, verifies on DevNet |
+| Ends at | The signer interface (2.3) | The signer interface (2.3) |
+
+**No custody provider has been engaged.** The workstream has not started, and no integration code exists (2.3).
 
 ---
 
-## 8. Known limitations
+## 8. Runbooks
+
+Four procedures for the risks above. The commands assume the Kubernetes manifests in
+`deployments/kubernetes`, in namespace `$NS`.
+
+### 8.1 Master key rotation and compromise
+
+**What it protects.** `CANTON_MASTER_KEY` decrypts every custodial user's Canton key (2.1). On Kubernetes it
+comes from the `canton-middleware-api-secrets` Secret, under the variable named by
+`key_management.master_key_env`. Keep a copy outside the cluster: if it is lost, every custodial key is lost
+with it.
+
+**Routine rotation isn't possible yet.** There is no key-version column and no re-encryption command (2.1), so
+changing the value makes every stored key undecryptable. Rotation needs a tool that decrypts each custodial row
+with the old key and re-encrypts it with the new one in a single transaction, recording a key version per row
+so the server accepts both keys during the switch. Until that tool exists, don't change the value.
+
+**Suspected compromise.**
+
+1. **Decide the scope.** The master key decrypts nothing without the database, and the database alone yields
+   only ciphertext (6.1). If both may be exposed, a backup included, treat every custodial key as compromised.
+2. **Stop signing.** `kubectl -n $NS scale deploy/canton-middleware-api --replicas=0` stops the `/eth`
+   transfers, the custodial endpoints and the accept worker. It also stops Snap users' transfers, which go
+   through the same server.
+3. **Rotate the rest of the Secret.** An exposure of one value usually exposes the whole Secret, so also rotate
+   the Ledger API client secret, the JWT signing key, the admin API key and the database credentials, and
+   restrict access to the database and its backups. Keep the API server's logs (5.2) for the investigation.
+4. **Move custodial users to new keys.** A party's key can't be changed through this middleware, and an EVM
+   address registers only once (7.1). Each affected user needs a new party under a new master key, which today
+   also means a new address or removing the old user row, and the API server has to run again, under controlled
+   access, to sign the transfers that move their holdings. No tooling exists for this, so it is a migration
+   specific to the incident (9).
+
+### 8.2 Keeping `skip_canton_sig_verify` off
+
+**What it does.** When it's on, the Canton-native registration path (`POST /register` with a
+`canton_party_id`) skips the check that the caller controls the party, so anyone can register against any party
+id (6.4). Keeping it off also means Canton-native registration can't succeed at all, because its signature check
+can't pass for a genuine party (9).
+
+**Where it can come from.** It defaults to `false`. The mainnet defaults file pins it to `false`, and the
+Kubernetes config doesn't set it. The Docker defaults read it from `SKIP_CANTON_SIG_VERIFY`, which the local
+bootstrap scripts and the e2e devstack set to `true`, so an environment copied from them carries it over.
+
+**Check it on every deploy and config change.** Nothing else flags it: when it's on, the server logs nothing at
+startup, and only a Debug line per Canton-native registration, which the shipped Info log level doesn't show.
+
+```sh
+kubectl -n $NS exec deploy/canton-middleware-api -- grep skip_canton_sig_verify /app/config.yaml
+```
+
+Expected: no match, or `false`. The Kubernetes config doesn't read `SKIP_CANTON_SIG_VERIFY`; a deployment built on
+the Docker defaults does, so check that variable there too.
+
+**If it was on in production.** Set it to `false` and restart the API server. Then treat every Canton-native
+registration made while it was on as unverified. The registration service logs each one at Info level, but there
+is no working check that a registrant controls the party (9).
+
+### 8.3 Snap release and rollback
+
+**Release.** canton-snap uses release-please. Merging its release PR tags `snap-vX.Y.Z`, and the publish job
+builds that tag and publishes it through trusted publishing (6.2). After each release, check it:
+
+- `npm audit signatures`, after installing the new version with `--ignore-scripts` in an empty directory,
+  reports a verified registry signature and a verified attestation;
+- a build of the tag reproduces `dist/bundle.js`: its sha256 matches the bundle in
+  `npm pack @chainsafe/canton-snap@X.Y.Z` (Node 22.20.0 reproduced 1.0.1).
+
+**Rollback.** MetaMask updates an installed Snap only to a newer version, so a bad version is replaced, not
+reverted:
+
+1. **Stop new installs.** Within 72 hours of publishing, `npm unpublish @chainsafe/canton-snap@X.Y.Z`. Later,
+   npm allows that only for a package with no dependents, under 300 downloads a week and a single owner.
+   Otherwise, `npm deprecate @chainsafe/canton-snap@X.Y.Z "<reason>; use <fixed version>"`, which only warns.
+   An unpublished version number can't be reused.
+2. **Publish the fix** as the next version, through the normal release.
+3. **Raise the dApp's Snap version** to the fixed one. `^1.0.1` today (canton-snap#132). Every user who has the
+   bad version is then asked to update the next time they open the dApp.
+4. **Reinstalling is safe after a faulty version.** A user can remove the Snap and install it again. It holds no
+   keys, so the same Snap ID re-derives the same party (3), and only the per-site fingerprint consents are lost.
+5. **After the M6 listing,** also ask MetaMask to remove the bad version from its Snaps registry and add the
+   fixed one.
+
+**A malicious version is different.** If it could have read the key and sent it anywhere, for instance by
+adding network access, reinstalling doesn't help: the same recovery phrase derives the same key. Every user who
+ran that version follows 8.4.
+
+### 8.4 External-party key compromise
+
+**What it means.** For a Snap user, the MetaMask secret recovery phrase is exposed, or a malicious Snap version
+may have leaked the Canton key (8.3). The phrase also controls the EVM address the API server authenticates
+(4.3), so whoever holds it can both call the endpoints and sign.
+For an institutional user, it means the provider's key or its approval path is compromised.
+
+**What the operator can and can't do.** A party's key can't be rotated (7.1), and there is no freeze (5.1). What
+the operator can do is remove the address from the allowlist:
+
+```sh
+curl -X DELETE -H "Authorization: Bearer $ADMIN_API_KEY" https://<api-host>/admin/whitelist/<address>
+```
+
+For an external user, that stops new transfers from the address to a raw party id, which is the way out to a
+party the attacker holds elsewhere. It doesn't stop transfers to other registered users of this node, which
+aren't checked against the allowlist, or the execute of a transfer already prepared, until that expires. It
+works only where the admin API is enabled and `skip_whitelist_check` is off.
+
+**What the user does.**
+
+1. Create a new wallet with a new secret recovery phrase.
+2. Have the operator allowlist the new address, then register it through the dApp. The Snap derives a new key
+   from the new phrase, so registration creates a new party.
+3. Transfer every holding from the old party to the new address, signing with the old key, as soon as possible.
+
+## 9. Known limitations
 
 **The Snap cannot bind what it displays to what it signs.** This is the most important limitation in this
 document and it is disclosed in the Snap's own dialog. Until the prepared transaction is parsed and
 verified inside the Snap, an approving user is trusting the dApp's rendering. Section 6.2 sets out the
 attack. The fix is envelope verification in the Snap, which is not implemented.
 
-**The non-custodial path is not reachable in a deployed image.** The server routes ship unconditionally,
-but the dApp gates the registration choice behind a build-time flag that is off unless
-`VITE_ENABLE_NON_CUSTODIAL` is set, and the Docker build does not set it. Everything in sections 2.2, 3
-and 4.1 is implemented and tested, and none of it is reachable by a user of the published image today.
+**The non-custodial path is off unless a deployment enables it.** The server routes ship unconditionally,
+but the dApp shows the Snap flow only where `VITE_ENABLE_NON_CUSTODIAL` is `true` (2.2), and the Snap installs
+only in MetaMask Flask until the registry listing in M6.
+
+**An operator can't freeze a party.** Removing an address from the allowlist stops its transfers to raw party
+ids, but not its transfers to other registered users, and a party's key can't be rotated (8.4). The freeze rule
+in 5.1 would close this.
 
 **The institutional path has no implementation.** No signer package, no KMS dependency, no key-reference
 column. Section 7 describes criteria and a process, not a system.
