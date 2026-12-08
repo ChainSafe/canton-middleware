@@ -722,7 +722,7 @@ material only.
 | Stale consent after a site is compromised | Attacker who takes over a previously trusted origin | Silent fingerprint reads resume | Not mitigated. No revoke method |
 | Key exfiltration from the Snap | Malicious bundle | None over the network | Mitigated. `snap.manifest.json` requests no `endowment:network-access` |
 | Malicious version published to npm | Attacker with a maintainer's npm account | Code that signs as every user who installs it | Partly mitigated. Releases come only from the release workflow, with provenance, so a version without it stands out. npm refuses token publishes only if the package's publishing setting disallows them |
-| Malicious change merged before a release | Compromised maintainer account, or a missed review | The same | Partly mitigated. Merges to `main` need an approving review; the publish job has no separate approval |
+| Malicious change merged before a release | Compromised maintainer account, or a missed review | The same | Partly mitigated. `main` is protected and asks for an approving review; the publish job has no separate approval |
 | Bundle swapped after the build | Attacker between the build and the install | MetaMask refuses the install | Mitigated. MetaMask checks the bundle against the manifest's `shasum`, and the bundle reproduces from the tag |
 | An update that adds permissions | Any of the above | Network access alongside the key | Mitigated. MetaMask asks the user to approve an update's new permissions |
 
