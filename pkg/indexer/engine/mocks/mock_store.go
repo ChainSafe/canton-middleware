@@ -229,21 +229,31 @@ func (_c *Store_InsertEvent_Call) RunAndReturn(run func(context.Context, *indexe
 }
 
 // InsertHolding provides a mock function with given fields: ctx, h
-func (_m *Store) InsertHolding(ctx context.Context, h *indexer.HoldingChange) error {
+func (_m *Store) InsertHolding(ctx context.Context, h *indexer.HoldingChange) (bool, error) {
 	ret := _m.Called(ctx, h)
 
 	if len(ret) == 0 {
 		panic("no return value specified for InsertHolding")
 	}
 
-	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, *indexer.HoldingChange) error); ok {
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *indexer.HoldingChange) (bool, error)); ok {
+		return rf(ctx, h)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *indexer.HoldingChange) bool); ok {
 		r0 = rf(ctx, h)
 	} else {
-		r0 = ret.Error(0)
+		r0 = ret.Get(0).(bool)
 	}
 
-	return r0
+	if rf, ok := ret.Get(1).(func(context.Context, *indexer.HoldingChange) error); ok {
+		r1 = rf(ctx, h)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
 }
 
 // Store_InsertHolding_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'InsertHolding'
@@ -265,12 +275,12 @@ func (_c *Store_InsertHolding_Call) Run(run func(ctx context.Context, h *indexer
 	return _c
 }
 
-func (_c *Store_InsertHolding_Call) Return(_a0 error) *Store_InsertHolding_Call {
-	_c.Call.Return(_a0)
+func (_c *Store_InsertHolding_Call) Return(inserted bool, err error) *Store_InsertHolding_Call {
+	_c.Call.Return(inserted, err)
 	return _c
 }
 
-func (_c *Store_InsertHolding_Call) RunAndReturn(run func(context.Context, *indexer.HoldingChange) error) *Store_InsertHolding_Call {
+func (_c *Store_InsertHolding_Call) RunAndReturn(run func(context.Context, *indexer.HoldingChange) (bool, error)) *Store_InsertHolding_Call {
 	_c.Call.Return(run)
 	return _c
 }

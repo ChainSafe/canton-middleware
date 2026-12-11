@@ -497,9 +497,153 @@ func TestProcessor_Run_UnlockedHoldingCreated_Tracked(t *testing.T) {
 	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(13, h)))
 
 	setupRunInTx(store)
-	store.EXPECT().InsertHolding(mock.Anything, h).Return(nil)
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil)
 	store.EXPECT().ApplyBalanceDelta(mock.Anything, testRecipient, testInstrumentAdmin, testInstrumentID, testAmount).Return(nil)
 	store.EXPECT().SaveOffset(mock.Anything, int64(13)).Return(nil)
+
+	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+}
+
+func TestProcessor_Run_ReplayedHoldingCreated_BalanceNotCountedAgain(t *testing.T) {
+	store := mocks.NewStore(t)
+	fetcher := mocks.NewEventFetcher(t)
+	h := &indexer.HoldingChange{
+		ContractID:      "holding-1",
+		Owner:           testRecipient,
+		InstrumentAdmin: testInstrumentAdmin,
+		InstrumentID:    testInstrumentID,
+		Amount:          testAmount,
+		LedgerOffset:    13,
+	}
+
+	store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+	fetcher.EXPECT().Start(mock.Anything, int64(0))
+	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(13, h)))
+
+	setupRunInTx(store)
+	// The row already exists, so no ApplyBalanceDelta: the strict mock fails on one.
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(false, nil)
+	store.EXPECT().SaveOffset(mock.Anything, int64(13)).Return(nil)
+
+	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+}
+
+func TestProcessor_Run_RegistryHoldingArchived_DecrementsBalance(t *testing.T) {
+	store := mocks.NewStore(t)
+	fetcher := mocks.NewEventFetcher(t)
+	archived := &indexer.HoldingChange{ContractID: "holding-1", IsArchived: true, LedgerOffset: 14}
+	stored := indexer.HoldingChange{
+		ContractID:      "holding-1",
+		Owner:           testRecipient,
+		InstrumentAdmin: testInstrumentAdmin,
+		InstrumentID:    testInstrumentID,
+		Amount:          testAmount,
+	}
+
+	store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+	fetcher.EXPECT().Start(mock.Anything, int64(0))
+	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(14, archived)))
+
+	setupRunInTx(store)
+	store.EXPECT().TakeHolding(mock.Anything, "holding-1").Return(stored, true, nil)
+	store.EXPECT().ApplyBalanceDelta(mock.Anything, testRecipient, testInstrumentAdmin, testInstrumentID, "-"+testAmount).Return(nil)
+	store.EXPECT().SaveOffset(mock.Anything, int64(14)).Return(nil)
+
+	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+}
+
+func cip56Holding() *indexer.HoldingChange {
+	return &indexer.HoldingChange{
+		Kind:            indexer.HoldingKindCIP56,
+		ContractID:      "cip56-holding-1",
+		Owner:           testRecipient,
+		InstrumentAdmin: testInstrumentAdmin,
+		InstrumentID:    testInstrumentID,
+		Amount:          testAmount,
+		LedgerOffset:    15,
+	}
+}
+
+// The strict store mock fails these tests if a CIP-56 holding ever reaches
+// ApplyBalanceDelta: CIP-56 balances come from TokenTransferEvents only.
+func TestProcessor_Run_CIP56HoldingCreated_StoredWithoutBalanceChange(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		store := mocks.NewStore(t)
+		fetcher := mocks.NewEventFetcher(t)
+		h := cip56Holding()
+		h.Locked = locked
+
+		store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+		fetcher.EXPECT().Start(mock.Anything, int64(0))
+		fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(15, h)))
+
+		setupRunInTx(store)
+		store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil)
+		store.EXPECT().SaveOffset(mock.Anything, int64(15)).Return(nil)
+
+		require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+	}
+}
+
+func TestProcessor_Run_CIP56HoldingArchived_RemovedWithoutBalanceChange(t *testing.T) {
+	for _, found := range []bool{true, false} {
+		store := mocks.NewStore(t)
+		fetcher := mocks.NewEventFetcher(t)
+		archived := &indexer.HoldingChange{
+			Kind: indexer.HoldingKindCIP56, ContractID: "cip56-holding-1", IsArchived: true, LedgerOffset: 16,
+		}
+		var stored indexer.HoldingChange
+		if found {
+			stored = *cip56Holding()
+		}
+
+		store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+		fetcher.EXPECT().Start(mock.Anything, int64(0))
+		fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(16, archived)))
+
+		setupRunInTx(store)
+		store.EXPECT().TakeHolding(mock.Anything, "cip56-holding-1").Return(stored, found, nil)
+		store.EXPECT().SaveOffset(mock.Anything, int64(16)).Return(nil)
+
+		require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+	}
+}
+
+func TestProcessor_Run_CIP56HoldingWithoutInstrument_Skipped(t *testing.T) {
+	store := mocks.NewStore(t)
+	fetcher := mocks.NewEventFetcher(t)
+	h := cip56Holding()
+	h.InstrumentAdmin, h.InstrumentID = "", ""
+
+	store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+	fetcher.EXPECT().Start(mock.Anything, int64(0))
+	fetcher.EXPECT().Events().Return(feedCh(makeHoldingBatch(15, h)))
+
+	setupRunInTx(store)
+	store.EXPECT().SaveOffset(mock.Anything, int64(15)).Return(nil)
+
+	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
+}
+
+// A mint arrives as one transaction holding both the new CIP56Holding and its
+// TokenTransferEvent. The amount must reach the balance once.
+func TestProcessor_Run_CIP56Mint_BalanceCountedOnce(t *testing.T) {
+	store := mocks.NewStore(t)
+	fetcher := mocks.NewEventFetcher(t)
+	h := cip56Holding()
+	ev := mintEvent()
+
+	store.EXPECT().LatestOffset(mock.Anything).Return(int64(0), nil)
+	fetcher.EXPECT().Start(mock.Anything, int64(0))
+	fetcher.EXPECT().Events().Return(feedCh(&streaming.Batch[any]{Offset: 17, UpdateID: "update-mint", Items: []any{h, ev}}))
+
+	setupRunInTx(store)
+	store.EXPECT().InsertHolding(mock.Anything, h).Return(true, nil).Once()
+	store.EXPECT().InsertEvent(mock.Anything, ev).Return(true, nil)
+	store.EXPECT().UpsertToken(mock.Anything, mock.Anything).Return(nil)
+	store.EXPECT().ApplySupplyDelta(mock.Anything, testInstrumentAdmin, testInstrumentID, testAmount).Return(nil)
+	store.EXPECT().ApplyBalanceDelta(mock.Anything, testRecipient, testInstrumentAdmin, testInstrumentID, testAmount).Return(nil).Once()
+	store.EXPECT().SaveOffset(mock.Anything, int64(17)).Return(nil)
 
 	require.NoError(t, engine.NewProcessor(fetcher, store, engine.NewNopMetrics(), zap.NewNop()).Run(context.Background()))
 }
