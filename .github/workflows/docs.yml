@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # canton-snap commit whose docs are published: the #134 merge, past snap-v1.0.1, for #132's
-  # Flask-only README and #134's New Device Recovery section.
+  # canton-snap commit whose docs are published: the merge of canton-snap#134, past snap-v1.0.1,
+  # for the Flask-only README (canton-snap#132) and the New Device Recovery section (canton-snap#134).
   SNAP_REF: c6492aefd9af00675271c494b1c40d0a0d48f2fa
 
 jobs:
