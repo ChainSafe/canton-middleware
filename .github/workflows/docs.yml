@@ -18,8 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Released Snap version whose docs are published.
-  SNAP_REF: snap-v1.0.1
+  # canton-snap commit whose docs are published: the merge of canton-snap#134, past snap-v1.0.1,
+  # for the Flask-only README (canton-snap#132) and the New Device Recovery section (canton-snap#134).
+  SNAP_REF: c6492aefd9af00675271c494b1c40d0a0d48f2fa
 
 jobs:
   build:
