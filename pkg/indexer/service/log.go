@@ -200,6 +200,38 @@ func (ls *logService) ListBalancesForToken(
 	return ls.svc.ListBalancesForToken(ctx, admin, id, p)
 }
 
+func (ls *logService) ListHoldings(
+	ctx context.Context, partyID, admin, id string, p indexer.Pagination,
+) (page *indexer.Page[*indexer.Holding], err error) {
+	start := time.Now()
+	ls.logger.Info("ListHoldings started",
+		zap.String("service", indexerServiceName),
+		zap.String("party_id", partyID),
+		zap.String("admin", admin),
+		zap.String("id", id),
+		zap.Int("page", p.Page),
+		zap.Int("limit", p.Limit),
+	)
+	defer func() {
+		if err != nil {
+			ls.logger.Error("ListHoldings failed",
+				zap.String("service", indexerServiceName),
+				zap.String("party_id", partyID),
+				zap.Duration("duration", time.Since(start)),
+				zap.Error(err),
+			)
+		} else {
+			ls.logger.Info("ListHoldings completed",
+				zap.String("service", indexerServiceName),
+				zap.String("party_id", partyID),
+				zap.Int64("total", page.Total),
+				zap.Duration("duration", time.Since(start)),
+			)
+		}
+	}()
+	return ls.svc.ListHoldings(ctx, partyID, admin, id, p)
+}
+
 func (ls *logService) GetEvent(ctx context.Context, contractID string) (e *indexer.ParsedEvent, err error) {
 	start := time.Now()
 	ls.logger.Info("GetEvent started",

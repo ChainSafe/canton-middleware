@@ -10,7 +10,9 @@ import (
 	"github.com/uptrace/bun/migrate"
 
 	ethrpcstore "github.com/chainsafe/canton-middleware/pkg/ethrpc/store"
+	indexerstore "github.com/chainsafe/canton-middleware/pkg/indexer/store"
 	"github.com/chainsafe/canton-middleware/pkg/migrations/apidb"
+	"github.com/chainsafe/canton-middleware/pkg/migrations/indexerdb"
 	"github.com/chainsafe/canton-middleware/pkg/migrations/relayerdb"
 	mghelper "github.com/chainsafe/canton-middleware/pkg/pgutil"
 	reconcilerstore "github.com/chainsafe/canton-middleware/pkg/reconciler/store"
@@ -258,5 +260,45 @@ func TestEvmState_InitialData(t *testing.T) {
 	}
 	if state.LatestBlock != 0 {
 		t.Errorf("expected latest_block = 0, got %d", state.LatestBlock)
+	}
+}
+
+// TestIndexerDBMigrations_HoldingsLockedOnExistingRows runs the indexer migrations
+// over a holdings table that predates the locked column and already has a row.
+func TestIndexerDBMigrations_HoldingsLockedOnExistingRows(t *testing.T) {
+	db, cleanup := mghelper.SetupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx, `CREATE TABLE indexer_holdings (
+		contract_id varchar(255) PRIMARY KEY,
+		owner varchar(255) NOT NULL,
+		instrument_admin varchar(255) NOT NULL,
+		instrument_id varchar(255) NOT NULL,
+		amount text NOT NULL,
+		ledger_offset BIGINT NOT NULL
+	)`); err != nil {
+		t.Fatalf("create legacy indexer_holdings failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO indexer_holdings VALUES ('legacy', 'alice', 'admin', 'USDCx', '5', 7)`); err != nil {
+		t.Fatalf("insert legacy holding failed: %v", err)
+	}
+
+	migrator := migrate.NewMigrator(db, indexerdb.Migrations)
+	if err := migrator.Init(ctx); err != nil {
+		t.Fatalf("Init() failed: %v", err)
+	}
+	if _, err := migrator.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() failed: %v", err)
+	}
+
+	var h indexerstore.HoldingDao
+	if err := db.NewSelect().Model(&h).Where("contract_id = ?", "legacy").Scan(ctx); err != nil {
+		t.Fatalf("failed to read the legacy holding: %v", err)
+	}
+	if h.Locked || h.Kind != "registry" || h.Amount != "5" {
+		t.Errorf("legacy holding after migration: got locked=%v kind=%q amount=%q, want locked=false kind=registry amount=5",
+			h.Locked, h.Kind, h.Amount)
 	}
 }

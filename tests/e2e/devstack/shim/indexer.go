@@ -75,6 +75,21 @@ func (s *IndexerShim) GetBalanceForToken(ctx context.Context, admin, id string, 
 		url.PathEscape(admin), url.PathEscape(id)), pageQuery(page, limit, ""), &out)
 }
 
+func (s *IndexerShim) ListHoldings(
+	ctx context.Context, partyID, admin, id string, page, limit int,
+) (*indexer.Page[*indexer.Holding], error) {
+	q := pageQuery(page, limit, "")
+	if admin != "" {
+		q.Set("admin", admin)
+	}
+	if id != "" {
+		q.Set("id", id)
+	}
+	var out indexer.Page[*indexer.Holding]
+	return &out, s.get(ctx, fmt.Sprintf("/indexer/v1/admin/parties/%s/holdings",
+		url.PathEscape(partyID)), q, &out)
+}
+
 func (s *IndexerShim) GetEvent(ctx context.Context, contractID string) (*indexer.ParsedEvent, error) {
 	var out indexer.ParsedEvent
 	return &out, s.get(ctx, fmt.Sprintf("/indexer/v1/admin/events/%s",

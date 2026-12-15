@@ -32,6 +32,9 @@ const (
 
 	holdingModule = "Utility.Registry.Holding.V0.Holding"
 	holdingEntity = "Holding"
+
+	cip56HoldingModule = "CIP56.Token"
+	cip56HoldingEntity = "CIP56Holding"
 )
 
 // NewTokenTransferDecoder returns a decode function for use with streaming.NewStream.
@@ -278,14 +281,53 @@ func NewHoldingDecoder(
 	}
 }
 
+// NewCIP56HoldingDecoder returns a decode function for CIP56.Token.CIP56Holding
+// CREATED and ARCHIVED events. The instrument filter matches the one applied to
+// TokenTransferEvents; it cannot apply to archives, which carry no fields.
+func NewCIP56HoldingDecoder(
+	mode indexer.FilterMode, allowed []indexer.InstrumentKey,
+) func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (*indexer.HoldingChange, bool) {
+	allowedMap := make(map[indexer.InstrumentKey]struct{}, len(allowed))
+	for _, k := range allowed {
+		allowedMap[k] = struct{}{}
+	}
+	return func(tx *streaming.LedgerTransaction, ev *streaming.LedgerEvent) (*indexer.HoldingChange, bool) {
+		if ev.ModuleName != cip56HoldingModule || ev.TemplateName != cip56HoldingEntity {
+			return nil, false
+		}
+		change := &indexer.HoldingChange{
+			Kind:         indexer.HoldingKindCIP56,
+			ContractID:   ev.ContractID,
+			IsArchived:   !ev.IsCreated,
+			LedgerOffset: tx.Offset,
+		}
+		if !ev.IsCreated {
+			return change, true
+		}
+		change.Owner = ev.PartyField("owner")
+		change.InstrumentAdmin = ev.NestedPartyField("instrumentId", "admin")
+		change.InstrumentID = ev.NestedTextField("instrumentId", "id")
+		change.Amount = ev.NumericField("amount")
+		change.Locked = !ev.IsNone("lock")
+		if mode == indexer.FilterModeWhitelist {
+			key := indexer.InstrumentKey{Admin: change.InstrumentAdmin, ID: change.InstrumentID}
+			if _, ok := allowedMap[key]; !ok {
+				return nil, false
+			}
+		}
+		return change, true
+	}
+}
+
 // NewMultiDecoder wraps the TokenTransfer, Offer, and Holding decoders into a single
-// any-typed decode function. The Holding decoder is only consulted when both prior
+// any-typed decode function. The Holding decoders are only consulted when both prior
 // decoders miss — TokenTransferEvents and TransferOffers never collide with Holding
 // templates, so the order is purely a fast-path optimization for the common case.
 func NewMultiDecoder(
 	transferDecode func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (*indexer.ParsedEvent, bool),
 	offerDecode func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (*indexer.Transfer, bool),
 	holdingDecode func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (*indexer.HoldingChange, bool),
+	cip56HoldingDecode func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (*indexer.HoldingChange, bool),
 ) func(*streaming.LedgerTransaction, *streaming.LedgerEvent) (any, bool) {
 	return func(tx *streaming.LedgerTransaction, ev *streaming.LedgerEvent) (any, bool) {
 		if item, ok := transferDecode(tx, ev); ok {
@@ -295,6 +337,9 @@ func NewMultiDecoder(
 			return item, true
 		}
 		if item, ok := holdingDecode(tx, ev); ok {
+			return item, true
+		}
+		if item, ok := cip56HoldingDecode(tx, ev); ok {
 			return item, true
 		}
 		return nil, false

@@ -6,7 +6,8 @@ package indexer
 // It lives in the indexer domain package so that app-level config
 // (pkg/config) can embed it without creating a god-config pattern.
 type Config struct {
-	// CIP56PackageID is the DAML package ID containing CIP56.Events.TokenTransferEvent.
+	// CIP56PackageID is the DAML package ID containing CIP56.Events.TokenTransferEvent
+	// and CIP56.Token.CIP56Holding.
 	// Setting this pins the indexer to a specific package version; leave empty to
 	// match the template across all package versions.
 	CIP56PackageID string `yaml:"cip56_package_id" validate:"required"`

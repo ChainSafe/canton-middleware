@@ -305,6 +305,63 @@ func TestHTTP_ListPartyBalances(t *testing.T) {
 	})
 }
 
+// ─── GET /indexer/v1/admin/parties/{partyID}/holdings ─────────────────────────────
+
+func TestHTTP_ListPartyHoldings(t *testing.T) {
+	holding := &indexer.Holding{
+		ContractID:      "holding-1",
+		PartyID:         "alice::122059f6ef3a88b2da18a1c8a7462836543c4c7c5dbfc8c76db5db67a8e53b13e5b7",
+		InstrumentAdmin: "admin-party",
+		InstrumentID:    "DEMO",
+		Amount:          "40.0",
+		Locked:          true,
+		LedgerOffset:    7,
+	}
+
+	t.Run("success returns page", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.svc.EXPECT().ListHoldings(mock.Anything, e.partyID, "", "", indexer.Pagination{Page: 1, Limit: 50}).
+			Return(&indexer.Page[*indexer.Holding]{Items: []*indexer.Holding{holding}, Total: 1, Page: 1, Limit: 50}, nil)
+
+		resp := e.get(t, "/indexer/v1/admin/parties/"+e.partyID+"/holdings")
+		defer resp.Body.Close()
+		assertStatus(t, resp, http.StatusOK)
+
+		page := decodeJSON[indexer.Page[*indexer.Holding]](t, resp)
+		assert.Equal(t, int64(1), page.Total)
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, holding, page.Items[0])
+	})
+
+	t.Run("instrument filter and pagination forwarded", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.svc.EXPECT().ListHoldings(mock.Anything, e.partyID, "admin-party", "DEMO", indexer.Pagination{Page: 2, Limit: 10}).
+			Return(&indexer.Page[*indexer.Holding]{Items: []*indexer.Holding{}, Total: 0, Page: 2, Limit: 10}, nil)
+
+		resp := e.get(t, "/indexer/v1/admin/parties/"+e.partyID+"/holdings?admin=admin-party&id=DEMO&page=2&limit=10")
+		defer resp.Body.Close()
+		assertStatus(t, resp, http.StatusOK)
+	})
+
+	t.Run("invalid limit returns 400", func(t *testing.T) {
+		e := newTestEnv(t)
+
+		resp := e.get(t, "/indexer/v1/admin/parties/"+e.partyID+"/holdings?limit=999")
+		defer resp.Body.Close()
+		assertStatus(t, resp, http.StatusBadRequest)
+	})
+
+	t.Run("service error propagates", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.svc.EXPECT().ListHoldings(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Return(nil, errors.New("db error"))
+
+		resp := e.get(t, "/indexer/v1/admin/parties/"+e.partyID+"/holdings")
+		defer resp.Body.Close()
+		assertStatus(t, resp, http.StatusInternalServerError)
+	})
+}
+
 // ─── GET /indexer/v1/admin/parties/{partyID}/balances/{admin}/{id} ─────────────────
 
 func TestHTTP_GetPartyBalance(t *testing.T) {

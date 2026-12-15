@@ -40,6 +40,7 @@ func RegisterPrivateRoutes(r chi.Router, svc Service, logger *zap.Logger) {
 
 		r.Get("/parties/{partyID}/balances", apphttp.HandleError(h.listPartyBalances))
 		r.Get("/parties/{partyID}/balances/{admin}/{id}", apphttp.HandleError(h.getPartyBalance))
+		r.Get("/parties/{partyID}/holdings", apphttp.HandleError(h.listPartyHoldings))
 		r.Get("/parties/{partyID}/events", apphttp.HandleError(h.listPartyEvents))
 		r.Get("/parties/{partyID}/transfers", apphttp.HandleError(h.listTransfers))
 		r.Get("/pending-transfers", apphttp.HandleError(h.listPendingTransfers))
@@ -141,6 +142,21 @@ func (h *HTTP) getPartyBalance(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	h.writeJSON(w, b)
+	return nil
+}
+
+func (h *HTTP) listPartyHoldings(w http.ResponseWriter, r *http.Request) error {
+	partyID := chi.URLParam(r, "partyID")
+	p, err := parsePagination(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	page, err := h.service.ListHoldings(r.Context(), partyID, q.Get("admin"), q.Get("id"), p)
+	if err != nil {
+		return err
+	}
+	h.writeJSON(w, page)
 	return nil
 }
 

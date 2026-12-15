@@ -23,6 +23,9 @@ type Store interface {
 	GetBalance(ctx context.Context, partyID, admin, id string) (*indexer.Balance, error)
 	ListBalancesForParty(ctx context.Context, partyID string, p indexer.Pagination) ([]*indexer.Balance, int64, error)
 	ListBalancesForToken(ctx context.Context, admin, id string, p indexer.Pagination) ([]*indexer.Balance, int64, error)
+	// ListHoldings returns a party's active holdings. Empty admin or id means no
+	// filter on that field.
+	ListHoldings(ctx context.Context, partyID, admin, id string, p indexer.Pagination) ([]*indexer.Holding, int64, error)
 	// ListEvents returns events in ascending ledger_offset order (immutable audit trail).
 	// Zero-value EventFilter fields are ignored (no filter applied).
 	ListEvents(ctx context.Context, f indexer.EventFilter, p indexer.Pagination) ([]*indexer.ParsedEvent, int64, error)
@@ -52,6 +55,10 @@ type Service interface {
 	GetBalance(ctx context.Context, partyID, admin, id string) (*indexer.Balance, error)
 	ListBalancesForParty(ctx context.Context, partyID string, p indexer.Pagination) (*indexer.Page[*indexer.Balance], error)
 	ListBalancesForToken(ctx context.Context, admin, id string, p indexer.Pagination) (*indexer.Page[*indexer.Balance], error)
+
+	// ListHoldings returns a party's active holdings, optionally narrowed to one
+	// instrument admin and/or instrument ID.
+	ListHoldings(ctx context.Context, partyID, admin, id string, p indexer.Pagination) (*indexer.Page[*indexer.Holding], error)
 
 	// Audit trail (immutable, ordered by ledger_offset ASC)
 	GetEvent(ctx context.Context, contractID string) (*indexer.ParsedEvent, error)
@@ -143,6 +150,16 @@ func (s *svc) ListBalancesForToken(ctx context.Context, admin, id string, p inde
 		return nil, err
 	}
 	return &indexer.Page[*indexer.Balance]{Items: items, Total: total, Page: p.Page, Limit: p.Limit}, nil
+}
+
+func (s *svc) ListHoldings(
+	ctx context.Context, partyID, admin, id string, p indexer.Pagination,
+) (*indexer.Page[*indexer.Holding], error) {
+	items, total, err := s.store.ListHoldings(ctx, partyID, admin, id, p)
+	if err != nil {
+		return nil, err
+	}
+	return &indexer.Page[*indexer.Holding]{Items: items, Total: total, Page: p.Page, Limit: p.Limit}, nil
 }
 
 func (s *svc) GetTransfer(ctx context.Context, contractID string) (*indexer.Transfer, error) {

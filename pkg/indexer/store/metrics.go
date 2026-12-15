@@ -68,6 +68,7 @@ const (
 	OpGetBalance           StoreOperation = "get_balance"
 	OpListBalancesForParty StoreOperation = "list_balances_for_party"
 	OpListBalancesForToken StoreOperation = "list_balances_for_token"
+	OpListHoldings         StoreOperation = "list_holdings"
 	OpGetEvent             StoreOperation = "get_event"
 	OpListEvents           StoreOperation = "list_events"
 	OpGetTransfer          StoreOperation = "get_transfer"
