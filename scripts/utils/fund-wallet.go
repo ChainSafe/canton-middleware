@@ -5,9 +5,11 @@
 // Interactively mints DEMO and PROMPT tokens to a registered EVM address.
 // The address must already exist in the database (user must be registered).
 // Reads all config values automatically from the running Docker stack.
+// Exits 1 if either mint fails, with the errors on stderr.
 //
 // Usage:
 //   go run scripts/utils/fund-wallet.go
+//   printf '%s\n%s\n' 0xYourAddress 500 | go run scripts/utils/fund-wallet.go
 
 package main
 
@@ -120,6 +122,7 @@ func main() {
 	// Mint both tokens
 	fmt.Println()
 	fmt.Println(">>> Minting tokens...")
+	var failed []string
 	for _, sym := range tokens {
 		fmt.Printf("    Minting %s %s to %s...\n", amountStr, sym, evmAddress)
 		_, err := cantonClient.Token.Mint(ctx, &cantontoken.MintRequest{
@@ -128,7 +131,8 @@ func main() {
 			TokenSymbol:    sym,
 		})
 		if err != nil {
-			fmt.Printf("    ERROR: failed to mint %s: %v\n", sym, err)
+			fmt.Fprintf(os.Stderr, "    ERROR: failed to mint %s: %v\n", sym, err)
+			failed = append(failed, sym)
 		} else {
 			fmt.Printf("    Minted %s %s\n", amountStr, sym)
 		}
@@ -146,6 +150,11 @@ func main() {
 		fmt.Printf("    %s: %s\n", sym, bal)
 	}
 
+	// Scripted callers, such as the Snap e2e test's funding step, rely on the exit code.
+	if len(failed) > 0 {
+		fatalf("failed to mint %s", strings.Join(failed, ", "))
+	}
+
 	fmt.Println()
 	fmt.Println("══════════════════════════════════════════════════════════════════════")
 	fmt.Println("  Done")
@@ -159,7 +168,8 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// fatalf writes to stderr, so a caller that captures it sees why the script failed.
 func fatalf(format string, args ...any) {
-	fmt.Printf("ERROR: "+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "ERROR: "+format+"\n", args...)
 	os.Exit(1)
 }

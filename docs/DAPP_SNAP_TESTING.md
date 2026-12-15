@@ -44,6 +44,12 @@ go run scripts/utils/fund-wallet.go
 
 The script connects to the running stack automatically, prompts for the EVM address and amount, and mints to the corresponding Canton party.
 
+To run it from a script, pipe in both answers. It exits 1 if either mint fails:
+
+```bash
+printf '%s\n%s\n' 0xYourAddress 500 | go run scripts/utils/fund-wallet.go
+```
+
 ---
 
 ## 4. Verify on the dApp
